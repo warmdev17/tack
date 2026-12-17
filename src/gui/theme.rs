@@ -36,19 +36,21 @@ window,
 }
 
 button.source-tab {
-    background-color: #313244;
+    background-color: #262738;
     color: #a6adc8;
-    border: 1px solid transparent;
-    border-radius: 7px;
-    padding: 5px 11px;
+    border: none;
+    outline: none;
+    border-radius: 8px;
+    padding: 6px 12px;
     font-size: 12px;
     font-weight: 600;
     box-shadow: none;
     background-image: none;
+    transition: background-color 120ms ease, color 120ms ease;
 }
 
 button.source-tab:hover {
-    background-color: #45475a;
+    background-color: #313244;
     color: #cdd6f4;
 }
 
@@ -58,93 +60,139 @@ button.source-tab.active {
     font-weight: 700;
 }
 
+button.source-tab.active:hover {
+    background-color: #d7bafa;
+    color: #11111b;
+}
+
 entry.search-input,
 searchentry.search-input {
-    background-color: #313244;
+    background-color: #262738;
     color: #cdd6f4;
     caret-color: #cba6f7;
-    border: 1px solid #45475a;
-    border-radius: 7px;
-    padding: 4px 10px;
+    border: none;
+    outline: none;
+    box-shadow: none;
+    border-radius: 8px;
+    padding: 5px 12px;
     min-height: 28px;
     font-size: 12px;
+    transition: background-color 120ms ease;
 }
 
 entry.search-input:focus,
 searchentry.search-input:focus {
-    border-color: #89b4fa;
+    background-color: #313244;
 }
 
 button.mocha-btn {
     background-color: #313244;
     color: #cdd6f4;
-    border: 1px solid #45475a;
-    border-radius: 7px;
-    padding: 5px 11px;
+    border: none;
+    outline: none;
+    border-radius: 8px;
+    padding: 6px 13px;
     font-size: 12px;
     font-weight: 600;
     box-shadow: none;
     background-image: none;
+    transition: background-color 120ms ease, color 120ms ease;
 }
 
 button.mocha-btn:hover {
     background-color: #45475a;
-    border-color: #585b70;
+}
+
+button.mocha-btn:active {
+    background-color: #585b70;
 }
 
 button.mocha-btn:disabled {
-    opacity: 0.45;
+    background-color: #242536;
+    color: #6c7086;
 }
 
 button.mocha-btn-accent {
-    background-color: rgba(203, 166, 247, 0.18);
-    color: #cba6f7;
-    border: 1px solid rgba(203, 166, 247, 0.45);
-    border-radius: 7px;
-    padding: 5px 12px;
+    background-color: #cba6f7;
+    color: #11111b;
+    border: none;
+    outline: none;
+    border-radius: 8px;
+    padding: 6px 14px;
     font-size: 12px;
     font-weight: 700;
     box-shadow: none;
     background-image: none;
+    transition: background-color 120ms ease, color 120ms ease;
 }
 
 button.mocha-btn-accent:hover {
-    background-color: #cba6f7;
-    color: #11111b;
+    background-color: #d7bafa;
+}
+
+button.mocha-btn-accent:active {
+    background-color: #b48ef0;
+}
+
+button.mocha-btn-accent:disabled {
+    background-color: #242536;
+    color: #6c7086;
 }
 
 button.mocha-btn-green {
-    background-color: rgba(166, 227, 161, 0.16);
-    color: #a6e3a1;
-    border: 1px solid rgba(166, 227, 161, 0.45);
-    border-radius: 7px;
-    padding: 5px 12px;
+    background-color: #a6e3a1;
+    color: #11111b;
+    border: none;
+    outline: none;
+    border-radius: 8px;
+    padding: 6px 14px;
     font-size: 12px;
     font-weight: 700;
     box-shadow: none;
     background-image: none;
+    transition: background-color 120ms ease, color 120ms ease;
 }
 
 button.mocha-btn-green:hover {
-    background-color: #a6e3a1;
-    color: #11111b;
+    background-color: #bcecb8;
+}
+
+button.mocha-btn-green:active {
+    background-color: #8fd68a;
+}
+
+button.mocha-btn-green:disabled {
+    background-color: #242536;
+    color: #6c7086;
 }
 
 button.mocha-btn-danger {
-    background-color: rgba(243, 139, 168, 0.14);
+    background-color: #452736;
     color: #f38ba8;
-    border: 1px solid rgba(243, 139, 168, 0.4);
-    border-radius: 7px;
-    padding: 5px 11px;
+    border: none;
+    outline: none;
+    border-radius: 8px;
+    padding: 6px 13px;
     font-size: 12px;
     font-weight: 600;
     box-shadow: none;
     background-image: none;
+    transition: background-color 120ms ease, color 120ms ease;
 }
 
 button.mocha-btn-danger:hover {
     background-color: #f38ba8;
     color: #11111b;
+}
+
+button.mocha-btn-danger:active {
+    background-color: #e27495;
+    color: #11111b;
+}
+
+button.mocha-btn-danger:disabled {
+    background-color: #242536;
+    color: #6c7086;
 }
 
 .gallery-scroll {
@@ -180,10 +228,15 @@ gridview.tack-grid > child:selected .thumb-card {
 }
 
 .thumb-card {
-    background-color: #313244;
-    border: 2px solid #45475a;
+    background-color: #262738;
+    border: 2px solid transparent;
     border-radius: 10px;
     padding: 8px;
+    transition: background-color 120ms ease;
+}
+
+.thumb-card:hover {
+    background-color: #313244;
 }
 
 .thumb-frame {
@@ -205,21 +258,21 @@ gridview.tack-grid > child:selected .thumb-card {
 }
 
 .badge-saved {
-    background-color: rgba(166, 227, 161, 0.16);
+    background-color: #243b2c;
     color: #a6e3a1;
-    border: 1px solid rgba(166, 227, 161, 0.35);
-    border-radius: 5px;
-    padding: 1px 6px;
+    border: none;
+    border-radius: 6px;
+    padding: 2px 7px;
     font-size: 10px;
     font-weight: 700;
 }
 
 .badge-clip {
-    background-color: rgba(137, 180, 250, 0.16);
+    background-color: #23324a;
     color: #89b4fa;
-    border: 1px solid rgba(137, 180, 250, 0.35);
-    border-radius: 5px;
-    padding: 1px 6px;
+    border: none;
+    border-radius: 6px;
+    padding: 2px 7px;
     font-size: 10px;
     font-weight: 700;
 }
@@ -391,11 +444,11 @@ gridview.tack-grid > child:selected .thumb-card {
 }
 
 .sound-active-pill {
-    background-color: rgba(166, 227, 161, 0.16);
+    background-color: #243b2c;
     color: #a6e3a1;
-    border: 1px solid rgba(166, 227, 161, 0.35);
-    border-radius: 5px;
-    padding: 1px 6px;
+    border: none;
+    border-radius: 6px;
+    padding: 2px 7px;
     font-size: 10px;
     font-weight: 700;
 }
@@ -424,7 +477,7 @@ pub fn install_css() {
         gtk::style_context_add_provider_for_display(
             &display,
             &provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            gtk::STYLE_PROVIDER_PRIORITY_USER + 1,
         );
     }
 }
