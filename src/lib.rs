@@ -1,3 +1,10 @@
-pub fn crate_name() -> &'static str {
-    "tack"
-}
+pub mod actions;
+pub mod cache;
+pub mod capture;
+pub mod cli;
+pub mod clipboard;
+pub mod config;
+pub mod model;
+pub mod rofi;
+pub mod sources;
+pub mod vim;

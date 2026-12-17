@@ -1,0 +1,234 @@
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use serde::{Deserialize, Serialize};
+
+#[derive(Parser, Debug, Clone)]
+#[command(
+    name = "tack",
+    version,
+    about = "Wayland screenshot capture, Catppuccin Mocha gallery/viewer, and rofi picker"
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum Command {
+    /// Launch the GTK4 Catppuccin Mocha gallery/viewer GUI
+    Gui(GuiArgs),
+    /// Capture a screenshot from the shell
+    Capture(CaptureArgs),
+    /// List saved and clipboard image history
+    List(ListArgs),
+    /// Open rofi picker over image history and run an action on selection
+    Rofi(RofiArgs),
+    /// Copy an item (by id or file path) to the Wayland clipboard
+    Copy {
+        /// Item ID (e.g. file:..., clip:123) or image file path
+        target: String,
+    },
+    /// Save a clipboard image item into save_dir
+    Save {
+        /// Clipboard item ID (e.g. clip:123 or 123)
+        id: String,
+        /// Optional explicit destination path
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Delete a saved screenshot or cliphist entry
+    Delete {
+        /// Item ID (file:... or clip:...)
+        id: String,
+        /// Permanently unlink saved file instead of moving to Trash
+        #[arg(long)]
+        permanent: bool,
+    },
+    /// Inspect or clean tack's thumbnail/export cache
+    Cache(CacheArgs),
+}
+
+#[derive(Args, Debug, Clone, Default)]
+pub struct GuiArgs {
+    #[arg(long, value_enum, default_value_t = SourceFilter::All)]
+    pub source: SourceFilter,
+    /// Pre-select an item ID (or file path) when opening
+    #[arg(long)]
+    pub select: Option<String>,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct CaptureArgs {
+    /// What to capture
+    #[arg(value_enum, default_value_t = CaptureMode::Region)]
+    pub mode: CaptureMode,
+    /// Copy to clipboard only without writing a file to disk
+    #[arg(long, conflicts_with = "save_only")]
+    pub clipboard_only: bool,
+    /// Save to disk only without copying to the clipboard
+    #[arg(long, conflicts_with = "clipboard_only")]
+    pub save_only: bool,
+    /// Explicit destination file path
+    #[arg(short, long)]
+    pub output: Option<PathBuf>,
+    /// Capture all outputs (monitors) when mode is screen
+    #[arg(long)]
+    pub all_outputs: bool,
+    /// Hide the mouse pointer in the screenshot
+    #[arg(long)]
+    pub no_pointer: bool,
+    /// Open GUI focused on the newly captured screenshot
+    #[arg(long)]
+    pub open_gui: bool,
+    /// Capture backend override
+    #[arg(long, value_enum)]
+    pub backend: Option<BackendChoice>,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct ListArgs {
+    #[arg(long, value_enum, default_value_t = SourceFilter::All)]
+    pub source: SourceFilter,
+    #[arg(short, long)]
+    pub limit: Option<usize>,
+    #[arg(long, value_enum, default_value_t = ListFormat::Tsv)]
+    pub format: ListFormat,
+    /// Ensure cached PNG thumbnails exist (implied by --format rofi)
+    #[arg(long)]
+    pub thumbs: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct RofiArgs {
+    #[arg(long, value_enum, default_value_t = SourceFilter::All)]
+    pub source: SourceFilter,
+    #[arg(short, long)]
+    pub limit: Option<usize>,
+    #[arg(long, value_enum, default_value_t = RofiAction::Copy)]
+    pub action: RofiAction,
+    /// Extra arguments forwarded verbatim to rofi after --
+    #[arg(last = true)]
+    pub rofi_args: Vec<String>,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct CacheArgs {
+    #[arg(value_enum, default_value_t = CacheAction::Status)]
+    pub action: CacheAction,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceFilter {
+    #[default]
+    All,
+    Saved,
+    Clipboard,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptureMode {
+    #[default]
+    Region,
+    Window,
+    Screen,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ListFormat {
+    Rofi,
+    #[default]
+    Tsv,
+    Json,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RofiAction {
+    #[default]
+    Copy,
+    Path,
+    Gui,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum BackendChoice {
+    #[default]
+    Auto,
+    Grim,
+    Niri,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CacheAction {
+    #[default]
+    Status,
+    Prune,
+    Clear,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bare_invocation_defaults_to_none_subcommand() {
+        let cli = Cli::try_parse_from(["tack"]).unwrap();
+        assert!(cli.command.is_none());
+    }
+
+    #[test]
+    fn capture_clipboard_only_conflicts_with_save_only() {
+        let res = Cli::try_parse_from(["tack", "capture", "--clipboard-only", "--save-only"]);
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn list_parses_rofi_format_limit_and_source() {
+        let cli = Cli::try_parse_from([
+            "tack",
+            "list",
+            "--format",
+            "rofi",
+            "--limit",
+            "25",
+            "--source",
+            "clipboard",
+        ])
+        .unwrap();
+        match cli.command.unwrap() {
+            Command::List(args) => {
+                assert_eq!(args.format, ListFormat::Rofi);
+                assert_eq!(args.limit, Some(25));
+                assert_eq!(args.source, SourceFilter::Clipboard);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rofi_parses_action_and_trailing_args() {
+        let cli = Cli::try_parse_from([
+            "tack",
+            "rofi",
+            "--action",
+            "path",
+            "--",
+            "-theme",
+            "foo.rasi",
+        ])
+        .unwrap();
+        match cli.command.unwrap() {
+            Command::Rofi(args) => {
+                assert_eq!(args.action, RofiAction::Path);
+                assert_eq!(args.rofi_args, vec!["-theme", "foo.rasi"]);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+}
