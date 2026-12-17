@@ -120,3 +120,65 @@ fn list_json_and_rofi_and_cache_commands_work_in_isolated_xdg_env() {
     let after_str = String::from_utf8_lossy(&status_after.stdout);
     assert!(after_str.contains("Thumbnails: 0"), "got: {after_str}");
 }
+
+#[test]
+fn sound_cli_commands_and_capture_help_work_in_isolated_xdg_env() {
+    let root = tempdir().unwrap();
+    let cfg_home = root.path().join("config");
+    let cache_home = root.path().join("cache");
+    fs::create_dir_all(&cfg_home).unwrap();
+    fs::create_dir_all(&cache_home).unwrap();
+
+    // `tack capture --help` exposes --sound and --no-sound
+    let cap_help = Command::new(tack_bin())
+        .args(["capture", "--help"])
+        .output()
+        .unwrap();
+    assert!(cap_help.status.success());
+    let cap_help_str = String::from_utf8_lossy(&cap_help.stdout);
+    assert!(cap_help_str.contains("--sound"));
+    assert!(cap_help_str.contains("--no-sound"));
+
+    // Default sound status
+    let status_out = Command::new(tack_bin())
+        .env("XDG_CONFIG_HOME", &cfg_home)
+        .env("XDG_CACHE_HOME", &cache_home)
+        .args(["sound", "status"])
+        .output()
+        .unwrap();
+    assert!(status_out.status.success());
+    assert!(String::from_utf8_lossy(&status_out.stdout).contains("builtin"));
+
+    // `tack sound list` includes builtin, soft, and none
+    let list_out = Command::new(tack_bin())
+        .env("XDG_CONFIG_HOME", &cfg_home)
+        .env("XDG_CACHE_HOME", &cache_home)
+        .args(["sound", "list"])
+        .output()
+        .unwrap();
+    assert!(list_out.status.success());
+    let list_str = String::from_utf8_lossy(&list_out.stdout);
+    assert!(list_str.contains("builtin"));
+    assert!(list_str.contains("soft"));
+    assert!(list_str.contains("none"));
+
+    // `tack sound off` persists `sound = "none"`
+    let off_out = Command::new(tack_bin())
+        .env("XDG_CONFIG_HOME", &cfg_home)
+        .env("XDG_CACHE_HOME", &cache_home)
+        .args(["sound", "off"])
+        .output()
+        .unwrap();
+    assert!(off_out.status.success());
+    let saved_cfg = fs::read_to_string(cfg_home.join("tack/config.toml")).unwrap();
+    assert!(saved_cfg.contains("sound = \"none\""));
+
+    // `tack sound set` rejects nonexistent file
+    let bad_set = Command::new(tack_bin())
+        .env("XDG_CONFIG_HOME", &cfg_home)
+        .env("XDG_CACHE_HOME", &cache_home)
+        .args(["sound", "set", "/tmp/definitely-does-not-exist-tack.wav"])
+        .output()
+        .unwrap();
+    assert!(!bad_set.status.success());
+}

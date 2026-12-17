@@ -20,14 +20,17 @@ use crate::cli::{BackendChoice, CaptureArgs, CaptureMode, SourceFilter};
 use crate::config::Config;
 use crate::gui::gallery::GalleryView;
 use crate::gui::preview::PreviewView;
-use crate::gui::widgets::{ActionBar, StatusLine, ToastKind, TopBar, build_help_overlay};
+use crate::gui::widgets::{
+    ActionBar, SoundOverlay, StatusLine, ToastKind, TopBar, build_help_overlay,
+};
 use crate::gui::worker::{ThumbWorker, WorkResult};
 use crate::model::{HistoryItem, filter_items, merge_and_order_items};
+use crate::sound::{self, PreviewPlayer, SoundChoice, SoundSpec};
 use crate::sources::{load_clipboard_items, saved::scan_saved_dir};
 use crate::vim::{GridContext, KeyInput, LogicalKey, VimAction, VimMode, VimState};
 
 struct AppController {
-    config: Config,
+    config: RefCell<Config>,
     cache: CacheManager,
     worker: Rc<ThumbWorker>,
     window: gtk::ApplicationWindow,
@@ -38,6 +41,9 @@ struct AppController {
     action_bar: ActionBar,
     status_line: StatusLine,
     help_overlay: gtk::Box,
+    sound_overlay: SoundOverlay,
+    sound_choices: RefCell<Vec<SoundChoice>>,
+    preview_player: RefCell<PreviewPlayer>,
     vim: RefCell<VimState>,
     active_source: Cell<SourceFilter>,
     search_query: RefCell<String>,
@@ -50,13 +56,13 @@ struct AppController {
 impl AppController {
     fn reload_sources(&self, select_id: Option<&str>) {
         self.worker.bump_generation();
-        let saved = scan_saved_dir(&self.config.save_dir).unwrap_or_default();
+        let (save_dir, recent_clip_count) = {
+            let cfg = self.config.borrow();
+            (cfg.save_dir.clone(), cfg.all_recent_clip_count)
+        };
+        let saved = scan_saved_dir(&save_dir).unwrap_or_default();
         let clip = load_clipboard_items().unwrap_or_default();
-        let merged = merge_and_order_items(
-            saved.clone(),
-            clip.clone(),
-            self.config.all_recent_clip_count,
-        );
+        let merged = merge_and_order_items(saved.clone(), clip.clone(), recent_clip_count);
 
         *self.saved_items.borrow_mut() = saved;
         *self.clip_items.borrow_mut() = clip;
@@ -135,7 +141,7 @@ impl AppController {
         };
         match actions::copy_item(&item) {
             Ok(_) => {
-                if self.config.copy_closes_gui {
+                if self.config.borrow().copy_closes_gui {
                     self.window.close();
                     return;
                 }
@@ -179,7 +185,11 @@ impl AppController {
                 .show_toast("Already saved on disk", ToastKind::Warn);
             return;
         }
-        match actions::save_clip_item(&item, &self.config, None) {
+        let save_res = {
+            let cfg = self.config.borrow();
+            actions::save_clip_item(&item, &cfg, None)
+        };
+        match save_res {
             Ok(path) => {
                 let id = path
                     .file_name()
@@ -215,7 +225,11 @@ impl AppController {
             return;
         };
         let old_idx = self.gallery.selected_index();
-        match actions::delete_item(&item, &self.config, false) {
+        let del_res = {
+            let cfg = self.config.borrow();
+            actions::delete_item(&item, &cfg, false)
+        };
+        match del_res {
             Ok(()) => {
                 self.gallery.invalidate_texture(&item.id);
                 self.reload_sources(None);
@@ -288,7 +302,7 @@ impl AppController {
         self.window.set_visible(false);
         let this = Rc::clone(self);
         glib::timeout_add_local_once(Duration::from_millis(140), move || {
-            let cfg = this.config.clone();
+            let cfg = this.config.borrow().clone();
             let (tx, rx) = async_channel::bounded(1);
             std::thread::spawn(move || {
                 let args = CaptureArgs {
@@ -351,6 +365,133 @@ impl AppController {
         self.status_line.set_mode(mode);
     }
 
+    fn open_sound_picker(&self) {
+        let current = self.config.borrow().sound.clone();
+        let choices = sound::discover_sounds(&current, &sound::default_sound_dirs());
+        self.sound_overlay.populate(&choices, &current);
+        *self.sound_choices.borrow_mut() = choices;
+        self.sound_overlay.root.set_visible(true);
+        self.status_line.set_mode(VimMode::SoundPicker);
+    }
+
+    fn close_sound_picker(&self) {
+        self.preview_player.borrow_mut().stop();
+        self.sound_overlay.root.set_visible(false);
+        let mode = self.vim.borrow().mode;
+        self.status_line.set_mode(mode);
+    }
+
+    fn move_sound_selection(&self, delta: i32) {
+        let total = self.sound_choices.borrow().len();
+        self.sound_overlay.move_selection(delta, total);
+    }
+
+    fn preview_selected_sound(&self) {
+        let idx = self.sound_overlay.selected_index();
+        let Some(choice) = self.sound_choices.borrow().get(idx).cloned() else {
+            return;
+        };
+        if choice.spec == SoundSpec::None {
+            self.preview_player.borrow_mut().stop();
+            self.status_line
+                .show_toast("Sound is muted", ToastKind::Warn);
+            return;
+        }
+        match self
+            .preview_player
+            .borrow_mut()
+            .play(&choice.spec, &Config::cache_root())
+        {
+            Ok(()) => self
+                .status_line
+                .show_toast(&format!("Playing: {}", choice.label), ToastKind::Ok),
+            Err(err) => self
+                .status_line
+                .show_toast(&format!("Audio preview failed: {err}"), ToastKind::Err),
+        }
+    }
+
+    fn apply_sound_value(&self, raw_value: String, label: &str) {
+        self.preview_player.borrow_mut().stop();
+        let spec = SoundSpec::parse(&raw_value);
+        let stored = spec.to_config_value();
+        let save_res = {
+            let mut cfg = self.config.borrow_mut();
+            cfg.sound = stored.clone();
+            cfg.save()
+        };
+        match save_res {
+            Ok(()) => {
+                self.top_bar.set_sound_label(&stored);
+                self.sound_overlay.root.set_visible(false);
+                let mode = self.vim.borrow().mode;
+                self.status_line.set_mode(mode);
+                self.status_line
+                    .show_toast(&format!("Sound set: {label}"), ToastKind::Ok);
+                if spec != SoundSpec::None {
+                    let _ = sound::play_sound_detached(&spec, &Config::cache_root());
+                }
+            }
+            Err(err) => {
+                self.status_line
+                    .show_toast(&format!("Failed saving sound: {err}"), ToastKind::Err);
+            }
+        }
+    }
+
+    fn confirm_selected_sound(&self) {
+        let idx = self.sound_overlay.selected_index();
+        let Some(choice) = self.sound_choices.borrow().get(idx).cloned() else {
+            self.close_sound_picker();
+            return;
+        };
+        self.apply_sound_value(choice.value, &choice.label);
+    }
+
+    fn browse_sound_file(self: &Rc<Self>) {
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some("Audio files (*.wav, *.mp3, *.ogg, *.oga, *.flac, *.opus)"));
+        for pat in [
+            "*.wav", "*.WAV", "*.mp3", "*.MP3", "*.ogg", "*.OGG", "*.oga", "*.OGA", "*.flac",
+            "*.opus", "*.m4a",
+        ] {
+            filter.add_pattern(pat);
+        }
+        let filters = gio::ListStore::new::<gtk::FileFilter>();
+        filters.append(&filter);
+
+        let mut builder = gtk::FileDialog::builder()
+            .title("Choose Capture Sound")
+            .modal(true)
+            .filters(&filters);
+        if let Some(music_dir) = dirs::audio_dir()
+            && music_dir.is_dir()
+        {
+            builder = builder.initial_folder(&gio::File::for_path(music_dir));
+        }
+        let dialog = builder.build();
+
+        let this = Rc::clone(self);
+        dialog.open(Some(&self.window), gio::Cancellable::NONE, move |res| {
+            let Ok(file) = res else {
+                return;
+            };
+            let Some(path) = file.path() else {
+                return;
+            };
+            let spec = SoundSpec::File(path.clone());
+            let label = spec.display_name();
+            let value = spec.to_config_value();
+            let back_mode = if this.stack.visible_child_name().as_deref() == Some("preview") {
+                VimMode::Preview
+            } else {
+                VimMode::Normal
+            };
+            this.vim.borrow_mut().set_mode(back_mode);
+            this.apply_sound_value(value, &label);
+        });
+    }
+
     fn dispatch_vim_action(self: &Rc<Self>, action: VimAction) {
         match action {
             VimAction::None => {}
@@ -380,6 +521,12 @@ impl AppController {
             }
             VimAction::CaptureRegion => self.capture_region_from_gui(),
             VimAction::ToggleHelp => self.toggle_help(),
+            VimAction::OpenSoundPicker => self.open_sound_picker(),
+            VimAction::CloseSoundPicker => self.close_sound_picker(),
+            VimAction::SoundMove(delta) => self.move_sound_selection(delta),
+            VimAction::SoundPreview => self.preview_selected_sound(),
+            VimAction::SoundConfirm => self.confirm_selected_sound(),
+            VimAction::SoundBrowseFile => self.browse_sound_file(),
             VimAction::Quit => self.window.close(),
         }
     }
@@ -429,10 +576,12 @@ fn build_window(
     window.add_css_class("tack-root");
 
     let top_bar = TopBar::new();
+    top_bar.set_sound_label(&config.sound);
     let action_bar = ActionBar::new();
     let status_line = StatusLine::new();
     let preview = PreviewView::new();
     let help_overlay = build_help_overlay();
+    let sound_overlay = SoundOverlay::new();
 
     let controller_slot: Rc<RefCell<Option<Rc<AppController>>>> = Rc::new(RefCell::new(None));
 
@@ -472,6 +621,7 @@ fn build_window(
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(&stack));
     overlay.add_overlay(&help_overlay);
+    overlay.add_overlay(&sound_overlay.root);
 
     let main_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
     main_box.append(&overlay);
@@ -479,7 +629,7 @@ fn build_window(
     window.set_child(Some(&main_box));
 
     let ctrl = Rc::new(AppController {
-        config,
+        config: RefCell::new(config),
         cache,
         worker,
         window: window.clone(),
@@ -490,6 +640,9 @@ fn build_window(
         action_bar: action_bar.clone(),
         status_line: status_line.clone(),
         help_overlay,
+        sound_overlay: sound_overlay.clone(),
+        sound_choices: RefCell::new(Vec::new()),
+        preview_player: RefCell::new(PreviewPlayer::default()),
         vim: RefCell::new(VimState::new()),
         active_source: Cell::new(initial_source),
         search_query: RefCell::new(String::new()),
@@ -514,6 +667,24 @@ fn build_window(
         top_bar
             .tab_clip
             .connect_clicked(move |_| c.switch_source(SourceFilter::Clipboard));
+        let c = Rc::clone(&ctrl);
+        top_bar.sound_btn.connect_clicked(move |_| {
+            let act = c.vim.borrow_mut().handle_key(
+                KeyInput {
+                    key: LogicalKey::Char('S'),
+                    ctrl: false,
+                    shift: true,
+                },
+                GridContext {
+                    count: c.gallery.len(),
+                    selected: c.gallery.selected_index(),
+                    columns: c.gallery.visible_columns(),
+                    page_rows: c.gallery.visible_rows(),
+                    has_active_filter: !c.search_query.borrow().is_empty(),
+                },
+            );
+            c.dispatch_vim_action(act);
+        });
         let c = Rc::clone(&ctrl);
         top_bar
             .capture_btn
@@ -599,6 +770,67 @@ fn build_window(
             );
             c.dispatch_vim_action(act);
         });
+
+        let c = Rc::clone(&ctrl);
+        sound_overlay
+            .preview_btn
+            .connect_clicked(move |_| c.preview_selected_sound());
+        let c = Rc::clone(&ctrl);
+        sound_overlay
+            .browse_btn
+            .connect_clicked(move |_| c.browse_sound_file());
+        let c = Rc::clone(&ctrl);
+        sound_overlay.apply_btn.connect_clicked(move |_| {
+            let act = c.vim.borrow_mut().handle_key(
+                KeyInput {
+                    key: LogicalKey::Enter,
+                    ctrl: false,
+                    shift: false,
+                },
+                GridContext {
+                    count: c.gallery.len(),
+                    selected: c.gallery.selected_index(),
+                    columns: c.gallery.visible_columns(),
+                    page_rows: c.gallery.visible_rows(),
+                    has_active_filter: !c.search_query.borrow().is_empty(),
+                },
+            );
+            c.dispatch_vim_action(act);
+        });
+        let c = Rc::clone(&ctrl);
+        sound_overlay.close_btn.connect_clicked(move |_| {
+            let act = c.vim.borrow_mut().handle_key(
+                KeyInput {
+                    key: LogicalKey::Escape,
+                    ctrl: false,
+                    shift: false,
+                },
+                GridContext {
+                    count: c.gallery.len(),
+                    selected: c.gallery.selected_index(),
+                    columns: c.gallery.visible_columns(),
+                    page_rows: c.gallery.visible_rows(),
+                    has_active_filter: !c.search_query.borrow().is_empty(),
+                },
+            );
+            c.dispatch_vim_action(act);
+        });
+        let c = Rc::clone(&ctrl);
+        sound_overlay
+            .list_box
+            .connect_row_activated(move |_lb, row| {
+                let idx = row.index().max(0) as usize;
+                let choice = c.sound_choices.borrow().get(idx).cloned();
+                if let Some(choice) = choice {
+                    let back_mode = if c.stack.visible_child_name().as_deref() == Some("preview") {
+                        VimMode::Preview
+                    } else {
+                        VimMode::Normal
+                    };
+                    c.vim.borrow_mut().set_mode(back_mode);
+                    c.apply_sound_value(choice.value, &choice.label);
+                }
+            });
     }
 
     // Window-level CAPTURE-phase key controller for first-class Vim mode
@@ -633,7 +865,14 @@ fn build_window(
                 glib::Propagation::Stop
             } else {
                 // Swallow unknown normal-mode keys too so GridView typeahead doesn't steal focus
-                if matches!(current_mode, VimMode::Normal | VimMode::Preview | VimMode::ConfirmDelete | VimMode::Help) {
+                if matches!(
+                    current_mode,
+                    VimMode::Normal
+                        | VimMode::Preview
+                        | VimMode::ConfirmDelete
+                        | VimMode::Help
+                        | VimMode::SoundPicker
+                ) {
                     glib::Propagation::Stop
                 } else {
                     glib::Propagation::Proceed

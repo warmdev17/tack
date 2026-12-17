@@ -295,6 +295,10 @@ gridview.tack-grid > child:selected .thumb-card {
     background-color: #f9e2af;
 }
 
+.mode-sound {
+    background-color: #fab387;
+}
+
 .toast-ok {
     color: #a6e3a1;
     font-weight: 600;
@@ -346,6 +350,54 @@ gridview.tack-grid > child:selected .thumb-card {
 .help-row {
     color: #cdd6f4;
     font-size: 11px;
+}
+
+.sound-card {
+    background-color: #181825;
+    border: 1px solid #fab387;
+    border-radius: 12px;
+    padding: 18px 20px;
+    min-width: 520px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+
+.sound-list {
+    background-color: #11111b;
+    border: 1px solid #313244;
+    border-radius: 8px;
+    padding: 4px;
+}
+
+.sound-list row {
+    border-radius: 6px;
+    padding: 6px 10px;
+    margin: 2px 0;
+}
+
+.sound-list row:selected {
+    background-color: rgba(250, 179, 135, 0.2);
+    border: 1px solid #fab387;
+}
+
+.sound-row-title {
+    color: #cdd6f4;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.sound-sub {
+    color: #a6adc8;
+    font-size: 10px;
+}
+
+.sound-active-pill {
+    background-color: rgba(166, 227, 161, 0.16);
+    color: #a6e3a1;
+    border: 1px solid rgba(166, 227, 161, 0.35);
+    border-radius: 5px;
+    padding: 1px 6px;
+    font-size: 10px;
+    font-weight: 700;
 }
 
 .empty-state {

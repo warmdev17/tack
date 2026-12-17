@@ -515,8 +515,10 @@ mod tests {
             assert_eq!(&wav[8..16], b"WAVEfmt ");
             assert_eq!(&wav[36..40], b"data");
             let samples = wav[44..]
-                .chunks_exact(2)
-                .map(|c| i16::from_le_bytes([c[0], c[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| i16::from_le_bytes(*c))
                 .collect::<Vec<_>>();
             let peak = samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
             assert!(peak > 5000, "expected audible PCM peak, got {peak}");

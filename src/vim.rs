@@ -7,6 +7,7 @@ pub enum VimMode {
     Search,
     ConfirmDelete,
     Help,
+    SoundPicker,
 }
 
 impl VimMode {
@@ -17,6 +18,7 @@ impl VimMode {
             Self::Search => "SEARCH",
             Self::ConfirmDelete => "CONFIRM",
             Self::Help => "HELP",
+            Self::SoundPicker => "SOUND",
         }
     }
 }
@@ -80,6 +82,12 @@ pub enum VimAction {
     Refresh,
     CaptureRegion,
     ToggleHelp,
+    OpenSoundPicker,
+    CloseSoundPicker,
+    SoundMove(i32),
+    SoundPreview,
+    SoundConfirm,
+    SoundBrowseFile,
     Quit,
 }
 
@@ -89,6 +97,7 @@ pub struct VimState {
     pub pending_key: Option<char>,
     pre_confirm_mode: VimMode,
     pre_help_mode: VimMode,
+    pre_sound_mode: VimMode,
 }
 
 impl Default for VimState {
@@ -104,6 +113,7 @@ impl VimState {
             pending_key: None,
             pre_confirm_mode: VimMode::Normal,
             pre_help_mode: VimMode::Normal,
+            pre_sound_mode: VimMode::Normal,
         }
     }
 
@@ -143,6 +153,23 @@ impl VimState {
                     let back = self.pre_confirm_mode;
                     self.set_mode(back);
                     VimAction::CancelDeleteAction
+                }
+                _ => VimAction::None,
+            },
+            VimMode::SoundPicker => match input.key {
+                LogicalKey::Char('j') | LogicalKey::Down => VimAction::SoundMove(1),
+                LogicalKey::Char('k') | LogicalKey::Up => VimAction::SoundMove(-1),
+                LogicalKey::Char('p') | LogicalKey::Space => VimAction::SoundPreview,
+                LogicalKey::Char('f') => VimAction::SoundBrowseFile,
+                LogicalKey::Enter => {
+                    let back = self.pre_sound_mode;
+                    self.set_mode(back);
+                    VimAction::SoundConfirm
+                }
+                LogicalKey::Escape | LogicalKey::Char('q') => {
+                    let back = self.pre_sound_mode;
+                    self.set_mode(back);
+                    VimAction::CloseSoundPicker
                 }
                 _ => VimAction::None,
             },
@@ -289,6 +316,11 @@ impl VimState {
             }
             LogicalKey::Char('r') => VimAction::Refresh,
             LogicalKey::Char('c') => VimAction::CaptureRegion,
+            LogicalKey::Char('S') => {
+                self.pre_sound_mode = VimMode::Normal;
+                self.set_mode(VimMode::SoundPicker);
+                VimAction::OpenSoundPicker
+            }
             LogicalKey::Char('?') => {
                 self.pre_help_mode = VimMode::Normal;
                 self.set_mode(VimMode::Help);
@@ -324,6 +356,11 @@ impl VimState {
             LogicalKey::Char('y') => VimAction::YankImage,
             LogicalKey::Char('Y') => VimAction::YankPath,
             LogicalKey::Char('s') => VimAction::SaveSelected,
+            LogicalKey::Char('S') => {
+                self.pre_sound_mode = VimMode::Preview;
+                self.set_mode(VimMode::SoundPicker);
+                VimAction::OpenSoundPicker
+            }
             LogicalKey::Char('d') | LogicalKey::Delete => {
                 if ctx.count > 0 {
                     self.pre_confirm_mode = VimMode::Preview;
@@ -477,5 +514,37 @@ mod tests {
             VimAction::ClosePreview
         );
         assert_eq!(fsm.mode, VimMode::Normal);
+    }
+
+    #[test]
+    fn sound_picker_mode_navigates_previews_confirms_and_restores_mode() {
+        let mut fsm = VimState::new();
+        assert_eq!(fsm.handle_key(ch('S'), ctx(0)), VimAction::OpenSoundPicker);
+        assert_eq!(fsm.mode, VimMode::SoundPicker);
+        assert_eq!(fsm.handle_key(ch('j'), ctx(0)), VimAction::SoundMove(1));
+        assert_eq!(fsm.handle_key(ch('k'), ctx(0)), VimAction::SoundMove(-1));
+        assert_eq!(fsm.handle_key(ch('p'), ctx(0)), VimAction::SoundPreview);
+        assert_eq!(
+            fsm.handle_key(key(LogicalKey::Space), ctx(0)),
+            VimAction::SoundPreview
+        );
+        assert_eq!(fsm.handle_key(ch('f'), ctx(0)), VimAction::SoundBrowseFile);
+        assert_eq!(
+            fsm.handle_key(key(LogicalKey::Enter), ctx(0)),
+            VimAction::SoundConfirm
+        );
+        assert_eq!(fsm.mode, VimMode::Normal);
+
+        // From Preview mode, cancelling SoundPicker restores Preview
+        assert_eq!(
+            fsm.handle_key(key(LogicalKey::Enter), ctx(0)),
+            VimAction::OpenPreview
+        );
+        assert_eq!(fsm.handle_key(ch('S'), ctx(0)), VimAction::OpenSoundPicker);
+        assert_eq!(
+            fsm.handle_key(key(LogicalKey::Escape), ctx(0)),
+            VimAction::CloseSoundPicker
+        );
+        assert_eq!(fsm.mode, VimMode::Preview);
     }
 }

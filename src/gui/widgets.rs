@@ -8,6 +8,7 @@ use gtk::{glib, pango};
 
 use crate::cli::SourceFilter;
 use crate::model::HistoryItem;
+use crate::sound::{SoundChoice, SoundSpec};
 use crate::vim::VimMode;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -24,6 +25,7 @@ pub struct TopBar {
     pub tab_saved: gtk::Button,
     pub tab_clip: gtk::Button,
     pub search_entry: gtk::SearchEntry,
+    pub sound_btn: gtk::Button,
     pub capture_btn: gtk::Button,
     pub refresh_btn: gtk::Button,
 }
@@ -60,6 +62,10 @@ impl TopBar {
         search_entry.set_hexpand(true);
         search_entry.set_can_focus(false);
 
+        let sound_btn = gtk::Button::with_label("♪ builtin [S]");
+        sound_btn.add_css_class("mocha-btn");
+        sound_btn.set_focusable(false);
+
         let capture_btn = gtk::Button::with_label("Capture [c]");
         capture_btn.add_css_class("mocha-btn-accent");
         capture_btn.set_focusable(false);
@@ -73,6 +79,7 @@ impl TopBar {
         root.append(&tab_saved);
         root.append(&tab_clip);
         root.append(&search_entry);
+        root.append(&sound_btn);
         root.append(&capture_btn);
         root.append(&refresh_btn);
 
@@ -82,9 +89,15 @@ impl TopBar {
             tab_saved,
             tab_clip,
             search_entry,
+            sound_btn,
             capture_btn,
             refresh_btn,
         }
+    }
+
+    pub fn set_sound_label(&self, raw_sound: &str) {
+        let name = SoundSpec::parse(raw_sound).display_name();
+        self.sound_btn.set_label(&format!("♪ {name} [S]"));
     }
 
     pub fn update_tabs(&self, active: SourceFilter, saved_count: usize, clip_count: usize) {
@@ -277,6 +290,7 @@ impl StatusLine {
             "mode-search",
             "mode-confirm",
             "mode-help",
+            "mode-sound",
         ] {
             self.mode_label.remove_css_class(cls);
         }
@@ -286,6 +300,7 @@ impl StatusLine {
             VimMode::Search => "mode-search",
             VimMode::ConfirmDelete => "mode-confirm",
             VimMode::Help => "mode-help",
+            VimMode::SoundPicker => "mode-sound",
         };
         self.mode_label.add_css_class(active_cls);
     }
@@ -404,6 +419,7 @@ pub fn build_help_overlay() -> gtk::Box {
             ("Tab / S-Tab", "Cycle source tabs"),
             ("/", "Live search filter"),
             ("c", "Capture new region screenshot"),
+            ("S", "Choose capture sound"),
             ("r", "Refresh saved & clipboard"),
             ("Esc / q", "Clear filter / quit"),
         ],
@@ -444,5 +460,175 @@ fn add_help_rows(parent: &gtk::Box, rows: &[(&str, &str)]) {
         lbl.add_css_class("help-row");
         lbl.set_xalign(0.0);
         parent.append(&lbl);
+    }
+}
+
+#[derive(Clone)]
+pub struct SoundOverlay {
+    pub root: gtk::Box,
+    pub list_box: gtk::ListBox,
+    pub preview_btn: gtk::Button,
+    pub browse_btn: gtk::Button,
+    pub apply_btn: gtk::Button,
+    pub close_btn: gtk::Button,
+}
+
+impl Default for SoundOverlay {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SoundOverlay {
+    pub fn new() -> Self {
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.add_css_class("help-backdrop");
+        root.set_hexpand(true);
+        root.set_vexpand(true);
+        root.set_halign(gtk::Align::Fill);
+        root.set_valign(gtk::Align::Fill);
+        root.set_visible(false);
+
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        card.add_css_class("sound-card");
+        card.set_halign(gtk::Align::Center);
+        card.set_valign(gtk::Align::Center);
+        card.set_hexpand(true);
+        card.set_vexpand(true);
+        card.set_margin_top(40);
+        card.set_margin_bottom(40);
+
+        let title = gtk::Label::new(Some("Capture Sound"));
+        title.add_css_class("help-title");
+        title.set_xalign(0.0);
+        card.append(&title);
+
+        let list_box = gtk::ListBox::new();
+        list_box.add_css_class("sound-list");
+        list_box.set_selection_mode(gtk::SelectionMode::Single);
+
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .min_content_height(260)
+            .max_content_height(340)
+            .child(&list_box)
+            .build();
+        card.append(&scroll);
+
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let preview_btn = gtk::Button::with_label("Preview [p]");
+        preview_btn.add_css_class("mocha-btn");
+        preview_btn.set_focusable(false);
+
+        let browse_btn = gtk::Button::with_label("Browse File [f]");
+        browse_btn.add_css_class("mocha-btn");
+        browse_btn.set_focusable(false);
+
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+
+        let close_btn = gtk::Button::with_label("Cancel [Esc]");
+        close_btn.add_css_class("mocha-btn");
+        close_btn.set_focusable(false);
+
+        let apply_btn = gtk::Button::with_label("Use Sound [Enter]");
+        apply_btn.add_css_class("mocha-btn-accent");
+        apply_btn.set_focusable(false);
+
+        buttons.append(&preview_btn);
+        buttons.append(&browse_btn);
+        buttons.append(&spacer);
+        buttons.append(&close_btn);
+        buttons.append(&apply_btn);
+        card.append(&buttons);
+
+        let hint = gtk::Label::new(Some(
+            "[j/k] move · [p/Space] preview · [Enter] select · [f] browse file · [Esc] close",
+        ));
+        hint.add_css_class("status-muted");
+        hint.set_xalign(0.0);
+        card.append(&hint);
+
+        root.append(&card);
+
+        Self {
+            root,
+            list_box,
+            preview_btn,
+            browse_btn,
+            apply_btn,
+            close_btn,
+        }
+    }
+
+    pub fn populate(&self, choices: &[SoundChoice], current: &str) {
+        while let Some(child) = self.list_box.first_child() {
+            self.list_box.remove(&child);
+        }
+
+        let current_spec = SoundSpec::parse(current);
+        let mut active_idx = 0i32;
+
+        for (idx, choice) in choices.iter().enumerate() {
+            let is_active = choice.spec == current_spec;
+            if is_active {
+                active_idx = idx as i32;
+            }
+
+            let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            let text_col = gtk::Box::new(gtk::Orientation::Vertical, 1);
+            text_col.set_hexpand(true);
+
+            let title = gtk::Label::new(Some(&choice.label));
+            title.add_css_class("sound-row-title");
+            title.set_xalign(0.0);
+            title.set_ellipsize(pango::EllipsizeMode::Middle);
+            title.set_single_line_mode(true);
+
+            let sub = gtk::Label::new(Some(&choice.subtitle));
+            sub.add_css_class("sound-sub");
+            sub.set_xalign(0.0);
+            sub.set_ellipsize(pango::EllipsizeMode::Middle);
+            sub.set_single_line_mode(true);
+
+            text_col.append(&title);
+            text_col.append(&sub);
+            row_box.append(&text_col);
+
+            if is_active {
+                let badge = gtk::Label::new(Some("ACTIVE"));
+                badge.add_css_class("sound-active-pill");
+                badge.set_valign(gtk::Align::Center);
+                row_box.append(&badge);
+            }
+
+            let row = gtk::ListBoxRow::new();
+            row.set_focusable(false);
+            row.set_child(Some(&row_box));
+            self.list_box.append(&row);
+        }
+
+        if let Some(row) = self.list_box.row_at_index(active_idx) {
+            self.list_box.select_row(Some(&row));
+        }
+    }
+
+    pub fn selected_index(&self) -> usize {
+        self.list_box
+            .selected_row()
+            .map(|r| r.index().max(0) as usize)
+            .unwrap_or(0)
+    }
+
+    pub fn move_selection(&self, delta: i32, total: usize) {
+        if total == 0 {
+            return;
+        }
+        let current = self.selected_index() as isize;
+        let next = (current + delta as isize).clamp(0, total as isize - 1) as i32;
+        if let Some(row) = self.list_box.row_at_index(next) {
+            self.list_box.select_row(Some(&row));
+        }
     }
 }
