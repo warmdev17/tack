@@ -9,10 +9,10 @@
   - Core `tack` binary (`cli`, `config`, `model`, `sources`, `cache`, `clipboard`, `capture`, `actions`, `rofi`, `vim`, `gui`).
   - Built-in synthesized WAV capture sounds (`builtin`, `soft`, `none`) + local sound discovery + GUI `SoundPicker` (`S`) & `tack sound` CLI.
   - Desktop notifications via `notify-send` (`-a tack -t 4000`) with saved/temp PNG thumbnail preview (`notify-preview.png` for clipboard-only shots), configurable `notify = true` + `--no-notify`.
-  - Updated `/home/warmdev/.config/swaync/config.json` (removed redundant `screenshot` sound rule and excluded `tack` from `default-sound`) and reloaded SwayNC (`swaync-client --reload-config`).
+  - Updated `~/.config/swaync/config.json` (removed redundant `screenshot` sound rule and excluded `tack` from `default-sound`) and reloaded SwayNC (`swaync-client --reload-config`).
   - Added XDG application entry & Catppuccin Mocha SVG icon (`assets/dev.tack.app.desktop`, `assets/dev.tack.app.svg`) installed to `~/.local/share/applications/` and `~/.local/share/icons/hicolor/scalable/apps/`.
-  - Updated `/home/warmdev/.cargo/bin/tack` via `cargo install --path /home/warmdev/Workspace/tack`.
-  - Updated `/home/warmdev/.config/niri/config.kdl` (`dev.tack.app` window-rule + capture/GUI/rofi keybinds).
+  - Updated `~/.cargo/bin/tack` via `cargo install --path .`.
+  - Updated `~/.config/niri/config.kdl` (`dev.tack.app` window-rule + capture/GUI/rofi keybinds).
 - **In Progress:** None.
 - **Next:** Optional interactive desktop session check (`Print`, `Super+Shift+G`, `Super+Shift+V`, `Alt+Space` -> `tack`).
 
@@ -26,7 +26,7 @@
 ## Checks
 - `cargo test`: 47 lib unit tests + 3 integration tests passed, 0 failed.
 - `cargo clippy --all-targets -- -D warnings`: passed with 0 warnings.
-- `cargo install --path /home/warmdev/Workspace/tack`: replaced `/home/warmdev/.cargo/bin/tack`.
+- `cargo install --path .`: replaced `~/.cargo/bin/tack`.
 - `python3 -m json.tool ~/.config/swaync/config.json` & `swaync-client --reload-config`: exited 0.
 - `desktop-file-validate ~/.local/share/applications/dev.tack.app.desktop` & `update-desktop-database ~/.local/share/applications`: passed.
 - **Unrun interactively:** Live SwayNC popup banner rendering, speaker audio, and `rofi -show drun` selection were not triggered interactively in this turn.
