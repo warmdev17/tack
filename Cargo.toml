@@ -1,0 +1,23 @@
+[package]
+name = "tack"
+version = "0.1.0"
+edition = "2024"
+description = "Wayland screenshot capture, Catppuccin Mocha GTK4 gallery/viewer with Vim mode, and rofi history picker"
+
+[dependencies]
+anyhow = "1"
+async-channel = "2"
+blake3 = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+dirs = "6"
+gtk4 = { version = "0.11", features = ["v4_16"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif"] }
+lru = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+trash = "5"
+
+[dev-dependencies]
+tempfile = "3"
