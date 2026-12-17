@@ -102,7 +102,8 @@ pub fn decode_cliphist_entry(clip_id: u64) -> Result<Vec<u8>> {
         .context("failed spawning `cliphist decode`")?;
 
     if let Some(mut stdin) = child.stdin.take() {
-        writeln!(stdin, "{clip_id}").context("failed writing clip_id to `cliphist decode`")?;
+        writeln!(stdin, "{clip_id}\t")
+            .context("failed writing clip_id to `cliphist decode`")?;
     }
 
     let output = child
@@ -133,7 +134,8 @@ pub fn delete_cliphist_entry(clip_id: u64) -> Result<()> {
         .context("failed spawning `cliphist delete`")?;
 
     if let Some(mut stdin) = child.stdin.take() {
-        writeln!(stdin, "{clip_id}").context("failed writing clip_id to `cliphist delete`")?;
+        writeln!(stdin, "{clip_id}\t")
+            .context("failed writing clip_id to `cliphist delete`")?;
     }
 
     let output = child
