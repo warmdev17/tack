@@ -28,6 +28,13 @@ pub struct PruneReport {
     pub freed_bytes: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThumbRgba {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
 #[derive(Debug, Clone)]
 pub struct CacheManager {
     pub root: PathBuf,
@@ -125,6 +132,53 @@ impl CacheManager {
 
     pub fn ensure_thumb(&self, item: &HistoryItem) -> Result<PathBuf> {
         self.ensure_thumb_with_loader(item, || load_source_bytes(item))
+    }
+
+    pub fn load_or_generate_thumb_rgba_with_loader<F>(
+        &self,
+        item: &HistoryItem,
+        load_bytes: F,
+    ) -> Result<ThumbRgba>
+    where
+        F: FnOnce() -> Result<Vec<u8>>,
+    {
+        if let Some(existing) = self.get_cached_thumb(item)
+            && let Ok(bytes) = fs::read(&existing)
+            && let Ok(img) = image::load_from_memory(&bytes)
+        {
+            let rgba_img = img.to_rgba8();
+            let (width, height) = rgba_img.dimensions();
+            return Ok(ThumbRgba {
+                width,
+                height,
+                rgba: rgba_img.into_raw(),
+            });
+        }
+
+        let raw = load_bytes()?;
+        let img = image::load_from_memory(&raw)
+            .with_context(|| format!("failed decoding image for thumbnail {}", item.id))?;
+        let thumb = img.resize(self.thumb_size, self.thumb_size, FilterType::Triangle);
+
+        let mut png_bytes = Vec::new();
+        thumb
+            .write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+            .context("failed encoding PNG thumbnail")?;
+
+        let target = self.thumb_path_for(item);
+        let _ = write_atomic(&target, &png_bytes);
+
+        let rgba_img = thumb.to_rgba8();
+        let (width, height) = rgba_img.dimensions();
+        Ok(ThumbRgba {
+            width,
+            height,
+            rgba: rgba_img.into_raw(),
+        })
+    }
+
+    pub fn load_or_generate_thumb_rgba(&self, item: &HistoryItem) -> Result<ThumbRgba> {
+        self.load_or_generate_thumb_rgba_with_loader(item, || load_source_bytes(item))
     }
 
     pub fn materialize_export_with_loader<F>(
@@ -395,6 +449,35 @@ mod tests {
             let name = entry.unwrap().file_name().to_string_lossy().into_owned();
             assert!(!name.ends_with(".tmp"), "leftover tmp file: {name}");
         }
+    }
+
+    #[test]
+    fn load_or_generate_thumb_rgba_caches_and_returns_valid_rgba() {
+        let dir = tempdir().unwrap();
+        let cache = CacheManager::new(dir.path().to_path_buf(), 320, 200);
+        let item = clip_item(99);
+        let png = make_png_bytes(640, 360);
+
+        let calls = AtomicUsize::new(0);
+        let first = cache
+            .load_or_generate_thumb_rgba_with_loader(&item, || {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Ok(png.clone())
+            })
+            .unwrap();
+        assert_eq!((first.width, first.height), (320, 180));
+        assert_eq!(first.rgba.len(), (320 * 180 * 4) as usize);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert!(cache.thumb_path_for(&item).is_file());
+
+        let second = cache
+            .load_or_generate_thumb_rgba_with_loader(&item, || {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Ok(Vec::new())
+            })
+            .unwrap();
+        assert_eq!(second, first);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 
     #[test]

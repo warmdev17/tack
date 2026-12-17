@@ -60,8 +60,14 @@ impl AppController {
             let cfg = self.config.borrow();
             (cfg.save_dir.clone(), cfg.all_recent_clip_count)
         };
-        let saved = scan_saved_dir(&save_dir).unwrap_or_default();
-        let clip = load_clipboard_items().unwrap_or_default();
+        let (saved, clip) = std::thread::scope(|scope| {
+            let s = scope.spawn(|| scan_saved_dir(&save_dir).unwrap_or_default());
+            let c = scope.spawn(|| load_clipboard_items().unwrap_or_default());
+            (
+                s.join().unwrap_or_default(),
+                c.join().unwrap_or_default(),
+            )
+        });
         let merged = merge_and_order_items(saved.clone(), clip.clone(), recent_clip_count);
 
         *self.saved_items.borrow_mut() = saved;
@@ -69,6 +75,46 @@ impl AppController {
         *self.all_items.borrow_mut() = merged;
 
         self.apply_filter_and_source(select_id);
+    }
+
+    fn reload_sources_async(self: &Rc<Self>, select_id: Option<String>, show_loading: bool) {
+        self.worker.bump_generation();
+        if show_loading && self.gallery.is_empty() {
+            self.status_line
+                .show_toast("Loading history...", ToastKind::Ok);
+        }
+        let (save_dir, recent_clip_count) = {
+            let cfg = self.config.borrow();
+            (cfg.save_dir.clone(), cfg.all_recent_clip_count)
+        };
+
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let (saved, clip) = std::thread::scope(|scope| {
+                let s = scope.spawn(|| scan_saved_dir(&save_dir).unwrap_or_default());
+                let c = scope.spawn(|| load_clipboard_items().unwrap_or_default());
+                (
+                    s.join().unwrap_or_default(),
+                    c.join().unwrap_or_default(),
+                )
+            });
+            let merged = merge_and_order_items(saved.clone(), clip.clone(), recent_clip_count);
+            let _ = tx.send_blocking((saved, clip, merged));
+        });
+
+        let this = Rc::clone(self);
+        glib::MainContext::default().spawn_local(async move {
+            let Ok((saved, clip, merged)) = rx.recv().await else {
+                return;
+            };
+            *this.saved_items.borrow_mut() = saved;
+            *this.clip_items.borrow_mut() = clip;
+            *this.all_items.borrow_mut() = merged;
+            this.apply_filter_and_source(select_id.as_deref());
+            if show_loading {
+                this.status_line.clear_toast();
+            }
+        });
     }
 
     fn apply_filter_and_source(&self, preserve_id: Option<&str>) {
@@ -150,7 +196,7 @@ impl AppController {
                 let this = Rc::clone(self);
                 glib::timeout_add_local_once(Duration::from_millis(200), move || {
                     let prev_id = this.gallery.selected_item().map(|i| i.id);
-                    this.reload_sources(prev_id.as_deref());
+                    this.reload_sources_async(prev_id, false);
                 });
             }
             Err(err) => {
@@ -334,7 +380,7 @@ impl AppController {
                                 .and_then(|n| n.to_str())
                                 .map(|n| format!("file:{n}"))
                         });
-                        this_done.reload_sources(select_id.as_deref());
+                        this_done.reload_sources_async(select_id, false);
                         this_done
                             .status_line
                             .show_toast("Captured screenshot", ToastKind::Ok);
@@ -517,7 +563,7 @@ impl AppController {
             VimAction::ConfirmDeleteAction => self.confirm_delete(),
             VimAction::CancelDeleteAction => self.cancel_delete(),
             VimAction::Refresh => {
-                self.reload_sources(None);
+                self.reload_sources_async(None, false);
                 self.status_line.show_toast("Refreshed", ToastKind::Ok);
             }
             VimAction::CaptureRegion => self.capture_region_from_gui(),
@@ -538,8 +584,12 @@ pub fn run_gui(
     initial_source: SourceFilter,
     initial_select: Option<String>,
 ) -> Result<()> {
+    // Set Wayland app_id via prgname instead of GtkApplication::application_id to avoid
+    // ~660ms D-Bus registration delay while keeping `app_id == "dev.tack.app"` in niri.
+    glib::set_prgname(Some("dev.tack.app"));
+    glib::set_application_name("tack");
+
     let app = gtk::Application::builder()
-        .application_id("dev.tack.app")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
 
@@ -692,7 +742,7 @@ fn build_window(
             .connect_clicked(move |_| c.capture_region_from_gui());
         let c = Rc::clone(&ctrl);
         top_bar.refresh_btn.connect_clicked(move |_| {
-            c.reload_sources(None);
+            c.reload_sources_async(None, false);
             c.status_line.show_toast("Refreshed", ToastKind::Ok);
         });
 
@@ -705,7 +755,7 @@ fn build_window(
         top_bar.search_entry.add_controller(search_click);
 
         let c = Rc::clone(&ctrl);
-        top_bar.search_entry.connect_search_changed(move |entry| {
+        top_bar.search_entry.connect_changed(move |entry| {
             let text = entry.text().to_string();
             *c.search_query.borrow_mut() = text;
             c.apply_filter_and_source(None);
@@ -889,13 +939,15 @@ fn build_window(
         glib::MainContext::default().spawn_local(async move {
             while let Ok(msg) = result_rx.recv().await {
                 match msg {
-                    WorkResult::ThumbReady {
+                    WorkResult::ThumbPixels {
                         generation,
                         item_id,
-                        thumb_path,
+                        width,
+                        height,
+                        rgba,
                     } => {
                         if generation == c.worker.current_generation() {
-                            c.gallery.on_thumb_ready(&item_id, &thumb_path);
+                            c.gallery.on_thumb_pixels(&item_id, width, height, rgba);
                         }
                     }
                     WorkResult::FullImageReady { item_id, bytes, .. } => {
@@ -914,9 +966,9 @@ fn build_window(
         });
     }
 
-    ctrl.reload_sources(initial_select.as_deref());
     window.present();
     gallery.grid.grab_focus();
+    ctrl.reload_sources_async(initial_select, true);
 }
 
 fn translate_gdk_key(keyval: gdk::Key, mods: gdk::ModifierType) -> Option<KeyInput> {

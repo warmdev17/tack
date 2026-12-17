@@ -24,7 +24,7 @@ pub struct TopBar {
     pub tab_all: gtk::Button,
     pub tab_saved: gtk::Button,
     pub tab_clip: gtk::Button,
-    pub search_entry: gtk::SearchEntry,
+    pub search_entry: gtk::Entry,
     pub sound_btn: gtk::Button,
     pub capture_btn: gtk::Button,
     pub refresh_btn: gtk::Button,
@@ -56,9 +56,9 @@ impl TopBar {
         tab_clip.add_css_class("source-tab");
         tab_clip.set_focusable(false);
 
-        let search_entry = gtk::SearchEntry::new();
+        let search_entry = gtk::Entry::new();
         search_entry.add_css_class("search-input");
-        search_entry.set_placeholder_text(Some("/ search filename, dims, clip, saved..."));
+        search_entry.set_placeholder_text(Some("  / search filename, dims, clip, saved..."));
         search_entry.set_hexpand(true);
         search_entry.set_can_focus(false);
 

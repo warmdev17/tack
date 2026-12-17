@@ -1,12 +1,12 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
-use std::path::Path;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gtk4 as gtk;
 use gtk::prelude::*;
-use gtk::{gdk, gio, pango};
+use gtk::{gdk, gio, glib, pango};
 use lru::LruCache;
 
 use crate::cache::CacheManager;
@@ -22,16 +22,24 @@ struct BoundCard {
     meta: gtk::Label,
 }
 
+struct PendingTail {
+    generation: u64,
+    items: Vec<gtk::StringObject>,
+}
+
 #[derive(Clone)]
 pub struct GalleryView {
     pub container: gtk::ScrolledWindow,
     pub grid: gtk::GridView,
     store: gio::ListStore,
     selection: gtk::SingleSelection,
+    worker: Rc<ThumbWorker>,
     items: Rc<RefCell<Vec<HistoryItem>>>,
     item_map: Rc<RefCell<HashMap<String, HistoryItem>>>,
     bound_pictures: Rc<RefCell<HashMap<String, Vec<gtk::Picture>>>>,
     texture_cache: Rc<RefCell<LruCache<String, gdk::Texture>>>,
+    splice_gen: Rc<Cell<u64>>,
+    pending_tail: Rc<RefCell<Option<PendingTail>>>,
 }
 
 impl GalleryView {
@@ -52,7 +60,7 @@ impl GalleryView {
         let bound_pictures: Rc<RefCell<HashMap<String, Vec<gtk::Picture>>>> =
             Rc::new(RefCell::new(HashMap::new()));
         let texture_cache: Rc<RefCell<LruCache<String, gdk::Texture>>> =
-            Rc::new(RefCell::new(LruCache::new(NonZeroUsize::new(256).unwrap())));
+            Rc::new(RefCell::new(LruCache::new(NonZeroUsize::new(512).unwrap())));
 
         let factory = gtk::SignalListItemFactory::new();
 
@@ -137,7 +145,6 @@ impl GalleryView {
             let item_map = Rc::clone(&item_map);
             let bound_pictures = Rc::clone(&bound_pictures);
             let texture_cache = Rc::clone(&texture_cache);
-            let cache = cache.clone();
             let worker = Rc::clone(&worker);
             move |_factory, list_item| {
                 let list_item = list_item.downcast_ref::<gtk::ListItem>().unwrap();
@@ -181,25 +188,16 @@ impl GalleryView {
 
                 if let Some(tex) = texture_cache.borrow_mut().get(&item.id).cloned() {
                     bound.picture.set_paintable(Some(&tex));
-                } else if let Some(cached_path) = cache.get_cached_thumb(&item) {
-                    if let Ok(tex) = gdk::Texture::from_filename(&cached_path) {
-                        texture_cache
-                            .borrow_mut()
-                            .put(item.id.clone(), tex.clone());
-                        bound.picture.set_paintable(Some(&tex));
-                    } else {
-                        bound.picture.set_paintable(gdk::Paintable::NONE);
-                        worker.enqueue_thumb(item);
-                    }
                 } else {
                     bound.picture.set_paintable(gdk::Paintable::NONE);
-                    worker.enqueue_thumb(item);
+                    worker.enqueue_thumb(list_item.position() as usize, item);
                 }
             }
         });
 
         factory.connect_unbind({
             let bound_pictures = Rc::clone(&bound_pictures);
+            let worker = Rc::clone(&worker);
             move |_factory, list_item| {
                 let list_item = list_item.downcast_ref::<gtk::ListItem>().unwrap();
                 let Some(child) = list_item.child() else {
@@ -215,6 +213,7 @@ impl GalleryView {
                 bound.picture.set_widget_name("");
                 bound.picture.set_paintable(gdk::Paintable::NONE);
                 if !old_id.is_empty() {
+                    worker.cancel_thumb(&old_id);
                     let mut map = bound_pictures.borrow_mut();
                     if let Some(pics) = map.get_mut(&old_id) {
                         pics.retain(|p| p != &bound.picture);
@@ -232,11 +231,13 @@ impl GalleryView {
         grid.set_max_columns(10);
         grid.set_single_click_activate(false);
 
+        let worker_sel = Rc::clone(&worker);
         selection.connect_selected_notify(move |sel| {
             let pos = sel.selected();
             if pos == gtk::INVALID_LIST_POSITION {
                 on_selection_changed(None);
             } else {
+                worker_sel.set_anchor(pos as usize);
                 on_selection_changed(Some(pos as usize));
             }
         });
@@ -259,14 +260,37 @@ impl GalleryView {
             grid,
             store,
             selection,
+            worker,
             items,
             item_map,
             bound_pictures,
             texture_cache,
+            splice_gen: Rc::new(Cell::new(0)),
+            pending_tail: Rc::new(RefCell::new(None)),
+        }
+    }
+
+    fn flush_pending_tail(&self, expected_gen: Option<u64>) {
+        let mut slot = self.pending_tail.borrow_mut();
+        let Some(pending) = slot.as_ref() else {
+            return;
+        };
+        if let Some(req) = expected_gen
+            && pending.generation != req
+        {
+            return;
+        }
+        if let Some(pending) = slot.take() {
+            let pos = self.store.n_items();
+            self.store.splice(pos, 0, &pending.items);
         }
     }
 
     pub fn set_items(&self, new_items: Vec<HistoryItem>, select_id: Option<&str>) {
+        let next_gen = self.splice_gen.get().wrapping_add(1);
+        self.splice_gen.set(next_gen);
+        *self.pending_tail.borrow_mut() = None;
+
         {
             let mut map = self.item_map.borrow_mut();
             map.clear();
@@ -281,14 +305,33 @@ impl GalleryView {
             .iter()
             .map(|item| gtk::StringObject::new(&item.id))
             .collect();
-        self.store.splice(0, self.store.n_items(), &ids);
 
         if new_items.is_empty() {
+            self.store.splice(0, self.store.n_items(), &ids);
             self.selection.set_selected(gtk::INVALID_LIST_POSITION);
+            return;
+        }
+
+        let target_idx = select_id
+            .and_then(|id| new_items.iter().position(|item| item.id == id))
+            .unwrap_or(0);
+
+        const INITIAL_STAGE: usize = 30;
+        if ids.len() > 40 && target_idx < INITIAL_STAGE {
+            let (head, tail) = ids.split_at(INITIAL_STAGE);
+            self.store.splice(0, self.store.n_items(), head);
+            *self.pending_tail.borrow_mut() = Some(PendingTail {
+                generation: next_gen,
+                items: tail.to_vec(),
+            });
+            self.select_index(target_idx);
+
+            let this = self.clone();
+            glib::timeout_add_local_once(Duration::from_millis(60), move || {
+                this.flush_pending_tail(Some(next_gen));
+            });
         } else {
-            let target_idx = select_id
-                .and_then(|id| new_items.iter().position(|item| item.id == id))
-                .unwrap_or(0);
+            self.store.splice(0, self.store.n_items(), &ids);
             self.select_index(target_idx);
         }
     }
@@ -297,10 +340,19 @@ impl GalleryView {
         self.texture_cache.borrow_mut().pop(item_id);
     }
 
-    pub fn on_thumb_ready(&self, item_id: &str, thumb_path: &Path) {
-        let Ok(tex) = gdk::Texture::from_filename(thumb_path) else {
+    pub fn on_thumb_pixels(&self, item_id: &str, width: u32, height: u32, rgba: Vec<u8>) {
+        if width == 0 || height == 0 {
             return;
-        };
+        }
+        let gbytes = glib::Bytes::from_owned(rgba);
+        let tex: gdk::Texture = gdk::MemoryTexture::new(
+            width as i32,
+            height as i32,
+            gdk::MemoryFormat::R8g8b8a8,
+            &gbytes,
+            (width as usize) * 4,
+        )
+        .upcast();
         self.texture_cache
             .borrow_mut()
             .put(item_id.to_string(), tex.clone());
@@ -346,7 +398,11 @@ impl GalleryView {
             self.selection.set_selected(gtk::INVALID_LIST_POSITION);
             return;
         }
+        if idx >= self.store.n_items() as usize {
+            self.flush_pending_tail(None);
+        }
         let clamped = idx.min(len - 1) as u32;
+        self.worker.set_anchor(clamped as usize);
         self.selection.set_selected(clamped);
         self.grid
             .scroll_to(clamped, gtk::ListScrollFlags::NONE, None);
