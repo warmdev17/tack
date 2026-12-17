@@ -46,7 +46,8 @@ button.source-tab {
     font-weight: 600;
     box-shadow: none;
     background-image: none;
-    transition: background-color 120ms ease, color 120ms ease;
+    transition: none;
+    animation: none;
 }
 
 button.source-tab:hover {
@@ -77,12 +78,13 @@ searchentry.search-input {
     padding: 5px 12px;
     min-height: 28px;
     font-size: 12px;
-    transition: background-color 120ms ease;
+    transition: none;
 }
 
 entry.search-input:focus,
 searchentry.search-input:focus {
     background-color: #313244;
+    box-shadow: inset 0 0 0 1px #89b4fa;
 }
 
 button.mocha-btn {
@@ -96,7 +98,8 @@ button.mocha-btn {
     font-weight: 600;
     box-shadow: none;
     background-image: none;
-    transition: background-color 120ms ease, color 120ms ease;
+    transition: none;
+    animation: none;
 }
 
 button.mocha-btn:hover {
@@ -123,7 +126,8 @@ button.mocha-btn-accent {
     font-weight: 700;
     box-shadow: none;
     background-image: none;
-    transition: background-color 120ms ease, color 120ms ease;
+    transition: none;
+    animation: none;
 }
 
 button.mocha-btn-accent:hover {
@@ -150,7 +154,8 @@ button.mocha-btn-green {
     font-weight: 700;
     box-shadow: none;
     background-image: none;
-    transition: background-color 120ms ease, color 120ms ease;
+    transition: none;
+    animation: none;
 }
 
 button.mocha-btn-green:hover {
@@ -177,7 +182,8 @@ button.mocha-btn-danger {
     font-weight: 600;
     box-shadow: none;
     background-image: none;
-    transition: background-color 120ms ease, color 120ms ease;
+    transition: none;
+    animation: none;
 }
 
 button.mocha-btn-danger:hover {
@@ -232,7 +238,7 @@ gridview.tack-grid > child:selected .thumb-card {
     border: 2px solid transparent;
     border-radius: 10px;
     padding: 8px;
-    transition: background-color 120ms ease;
+    transition: none;
 }
 
 .thumb-card:hover {

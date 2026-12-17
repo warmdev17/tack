@@ -2,7 +2,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::rc::Rc;
-use std::time::Duration;
 
 use gtk4 as gtk;
 use gtk::prelude::*;
@@ -13,18 +12,17 @@ use crate::cache::CacheManager;
 use crate::gui::worker::ThumbWorker;
 use crate::model::HistoryItem;
 
+const INITIAL_PAGE: usize = 40;
+const PAGE_STEP: usize = 40;
+
 #[derive(Clone)]
 struct BoundCard {
+    slot_idx: Rc<Cell<Option<usize>>>,
     root: gtk::Box,
     picture: gtk::Picture,
     badge: gtk::Label,
     title: gtk::Label,
     meta: gtk::Label,
-}
-
-struct PendingTail {
-    generation: u64,
-    items: Vec<gtk::StringObject>,
 }
 
 #[derive(Clone)]
@@ -36,10 +34,46 @@ pub struct GalleryView {
     worker: Rc<ThumbWorker>,
     items: Rc<RefCell<Vec<HistoryItem>>>,
     item_map: Rc<RefCell<HashMap<String, HistoryItem>>>,
+    bound_cards: Rc<RefCell<HashMap<usize, BoundCard>>>,
     bound_pictures: Rc<RefCell<HashMap<String, Vec<gtk::Picture>>>>,
     texture_cache: Rc<RefCell<LruCache<String, gdk::Texture>>>,
-    splice_gen: Rc<Cell<u64>>,
-    pending_tail: Rc<RefCell<Option<PendingTail>>>,
+}
+
+fn bind_card_to_item(
+    bound: &BoundCard,
+    slot_idx: usize,
+    item: &HistoryItem,
+    bound_pictures: &RefCell<HashMap<String, Vec<gtk::Picture>>>,
+    texture_cache: &RefCell<LruCache<String, gdk::Texture>>,
+    worker: &ThumbWorker,
+) {
+    bound.root.set_widget_name(&item.id);
+    bound.picture.set_widget_name(&item.id);
+    bound.title.set_text(&item.label);
+    bound.meta.set_text(&item.summary_line());
+
+    bound.badge.remove_css_class("badge-saved");
+    bound.badge.remove_css_class("badge-clip");
+    if item.is_saved() {
+        bound.badge.set_text("SAVED");
+        bound.badge.add_css_class("badge-saved");
+    } else {
+        bound.badge.set_text("CLIP");
+        bound.badge.add_css_class("badge-clip");
+    }
+
+    bound_pictures
+        .borrow_mut()
+        .entry(item.id.clone())
+        .or_default()
+        .push(bound.picture.clone());
+
+    if let Some(tex) = texture_cache.borrow_mut().get(&item.id).cloned() {
+        bound.picture.set_paintable(Some(&tex));
+    } else {
+        bound.picture.set_paintable(gdk::Paintable::NONE);
+        worker.enqueue_thumb(slot_idx, item.clone());
+    }
 }
 
 impl GalleryView {
@@ -56,6 +90,8 @@ impl GalleryView {
 
         let items: Rc<RefCell<Vec<HistoryItem>>> = Rc::new(RefCell::new(Vec::new()));
         let item_map: Rc<RefCell<HashMap<String, HistoryItem>>> =
+            Rc::new(RefCell::new(HashMap::new()));
+        let bound_cards: Rc<RefCell<HashMap<usize, BoundCard>>> =
             Rc::new(RefCell::new(HashMap::new()));
         let bound_pictures: Rc<RefCell<HashMap<String, Vec<gtk::Picture>>>> =
             Rc::new(RefCell::new(HashMap::new()));
@@ -128,6 +164,7 @@ impl GalleryView {
                     card.set_data(
                         "tack-bound",
                         BoundCard {
+                            slot_idx: Rc::new(Cell::new(None)),
                             root: card.clone(),
                             picture,
                             badge,
@@ -142,7 +179,8 @@ impl GalleryView {
         });
 
         factory.connect_bind({
-            let item_map = Rc::clone(&item_map);
+            let items = Rc::clone(&items);
+            let bound_cards = Rc::clone(&bound_cards);
             let bound_pictures = Rc::clone(&bound_pictures);
             let texture_cache = Rc::clone(&texture_cache);
             let worker = Rc::clone(&worker);
@@ -151,7 +189,9 @@ impl GalleryView {
                 let Some(str_obj) = list_item.item().and_downcast::<gtk::StringObject>() else {
                     return;
                 };
-                let id = str_obj.string().to_string();
+                let Ok(slot_idx) = str_obj.string().parse::<usize>() else {
+                    return;
+                };
                 let Some(child) = list_item.child() else {
                     return;
                 };
@@ -161,41 +201,26 @@ impl GalleryView {
                     return;
                 };
 
-                let Some(item) = item_map.borrow().get(&id).cloned() else {
+                bound.slot_idx.set(Some(slot_idx));
+                bound_cards.borrow_mut().insert(slot_idx, bound.clone());
+
+                let Some(item) = items.borrow().get(slot_idx).cloned() else {
                     return;
                 };
 
-                bound.root.set_widget_name(&item.id);
-                bound.picture.set_widget_name(&item.id);
-                bound.title.set_text(&item.label);
-                bound.meta.set_text(&item.summary_line());
-
-                bound.badge.remove_css_class("badge-saved");
-                bound.badge.remove_css_class("badge-clip");
-                if item.is_saved() {
-                    bound.badge.set_text("SAVED");
-                    bound.badge.add_css_class("badge-saved");
-                } else {
-                    bound.badge.set_text("CLIP");
-                    bound.badge.add_css_class("badge-clip");
-                }
-
-                bound_pictures
-                    .borrow_mut()
-                    .entry(item.id.clone())
-                    .or_default()
-                    .push(bound.picture.clone());
-
-                if let Some(tex) = texture_cache.borrow_mut().get(&item.id).cloned() {
-                    bound.picture.set_paintable(Some(&tex));
-                } else {
-                    bound.picture.set_paintable(gdk::Paintable::NONE);
-                    worker.enqueue_thumb(list_item.position() as usize, item);
-                }
+                bind_card_to_item(
+                    &bound,
+                    slot_idx,
+                    &item,
+                    &bound_pictures,
+                    &texture_cache,
+                    &worker,
+                );
             }
         });
 
         factory.connect_unbind({
+            let bound_cards = Rc::clone(&bound_cards);
             let bound_pictures = Rc::clone(&bound_pictures);
             let worker = Rc::clone(&worker);
             move |_factory, list_item| {
@@ -208,6 +233,12 @@ impl GalleryView {
                 else {
                     return;
                 };
+                if let Some(old_idx) = bound.slot_idx.take() {
+                    let mut cards = bound_cards.borrow_mut();
+                    if cards.get(&old_idx).is_some_and(|b| b.root == bound.root) {
+                        cards.remove(&old_idx);
+                    }
+                }
                 let old_id = bound.picture.widget_name().to_string();
                 bound.root.set_widget_name("");
                 bound.picture.set_widget_name("");
@@ -255,6 +286,27 @@ impl GalleryView {
             .build();
         container.add_css_class("gallery-scroll");
 
+        {
+            let store_scroll = store.clone();
+            let items_scroll = Rc::clone(&items);
+            container.vadjustment().connect_value_changed(move |adj| {
+                if adj.page_size() <= 1.0 || adj.value() <= 1.0 {
+                    return;
+                }
+                let total = items_scroll.borrow().len();
+                let current = store_scroll.n_items() as usize;
+                if current < total && (adj.upper() - (adj.value() + adj.page_size())) < 400.0 {
+                    let target = (current + PAGE_STEP).min(total);
+                    let extra: Vec<gtk::StringObject> = (current..target)
+                        .map(|i| gtk::StringObject::new(&i.to_string()))
+                        .collect();
+                    if !extra.is_empty() {
+                        store_scroll.splice(current as u32, 0, &extra);
+                    }
+                }
+            });
+        }
+
         Self {
             container,
             grid,
@@ -263,33 +315,26 @@ impl GalleryView {
             worker,
             items,
             item_map,
+            bound_cards,
             bound_pictures,
             texture_cache,
-            splice_gen: Rc::new(Cell::new(0)),
-            pending_tail: Rc::new(RefCell::new(None)),
         }
     }
 
-    fn flush_pending_tail(&self, expected_gen: Option<u64>) {
-        let mut slot = self.pending_tail.borrow_mut();
-        let Some(pending) = slot.as_ref() else {
-            return;
-        };
-        if let Some(req) = expected_gen
-            && pending.generation != req
-        {
-            return;
-        }
-        if let Some(pending) = slot.take() {
-            let pos = self.store.n_items();
-            self.store.splice(pos, 0, &pending.items);
+    fn ensure_loaded_up_to(&self, target_loaded: usize) {
+        let total = self.items.borrow().len();
+        let desired = target_loaded.min(total);
+        let current = self.store.n_items() as usize;
+        if desired > current {
+            let extra: Vec<gtk::StringObject> = (current..desired)
+                .map(|i| gtk::StringObject::new(&i.to_string()))
+                .collect();
+            self.store.splice(current as u32, 0, &extra);
         }
     }
 
     pub fn set_items(&self, new_items: Vec<HistoryItem>, select_id: Option<&str>) {
-        let next_gen = self.splice_gen.get().wrapping_add(1);
-        self.splice_gen.set(next_gen);
-        *self.pending_tail.borrow_mut() = None;
+        self.worker.bump_generation();
 
         {
             let mut map = self.item_map.borrow_mut();
@@ -297,43 +342,68 @@ impl GalleryView {
             for item in &new_items {
                 map.insert(item.id.clone(), item.clone());
             }
-            *self.items.borrow_mut() = new_items.clone();
+            *self.items.borrow_mut() = new_items;
         }
         self.bound_pictures.borrow_mut().clear();
 
-        let ids: Vec<gtk::StringObject> = new_items
-            .iter()
-            .map(|item| gtk::StringObject::new(&item.id))
-            .collect();
-
-        if new_items.is_empty() {
-            self.store.splice(0, self.store.n_items(), &ids);
+        let total = self.items.borrow().len();
+        if total == 0 {
+            let current = self.store.n_items();
+            if current > 0 {
+                self.store.splice(0, current, &[] as &[gtk::StringObject]);
+            }
             self.selection.set_selected(gtk::INVALID_LIST_POSITION);
             return;
         }
 
         let target_idx = select_id
-            .and_then(|id| new_items.iter().position(|item| item.id == id))
+            .and_then(|id| self.items.borrow().iter().position(|item| item.id == id))
             .unwrap_or(0);
 
-        const INITIAL_STAGE: usize = 30;
-        if ids.len() > 40 && target_idx < INITIAL_STAGE {
-            let (head, tail) = ids.split_at(INITIAL_STAGE);
-            self.store.splice(0, self.store.n_items(), head);
-            *self.pending_tail.borrow_mut() = Some(PendingTail {
-                generation: next_gen,
-                items: tail.to_vec(),
-            });
-            self.select_index(target_idx);
+        let desired_loaded = ((target_idx + 16).max(INITIAL_PAGE)).min(total);
+        let old_loaded = self.store.n_items() as usize;
+        let rebind_limit = old_loaded.min(desired_loaded);
 
-            let this = self.clone();
-            glib::timeout_add_local_once(Duration::from_millis(60), move || {
-                this.flush_pending_tail(Some(next_gen));
-            });
-        } else {
-            self.store.splice(0, self.store.n_items(), &ids);
-            self.select_index(target_idx);
+        if desired_loaded > old_loaded {
+            let extra: Vec<gtk::StringObject> = (old_loaded..desired_loaded)
+                .map(|i| gtk::StringObject::new(&i.to_string()))
+                .collect();
+            self.store.splice(old_loaded as u32, 0, &extra);
+        } else if desired_loaded < old_loaded {
+            self.store.splice(
+                desired_loaded as u32,
+                (old_loaded - desired_loaded) as u32,
+                &[] as &[gtk::StringObject],
+            );
         }
+
+        let mut to_rebind: Vec<(usize, BoundCard)> = self
+            .bound_cards
+            .borrow()
+            .iter()
+            .filter(|&(&slot_idx, _)| slot_idx < rebind_limit)
+            .map(|(&slot_idx, bound)| (slot_idx, bound.clone()))
+            .collect();
+        to_rebind.sort_unstable_by_key(|(slot_idx, _)| *slot_idx);
+
+        for (slot_idx, bound) in to_rebind {
+            let item = self.items.borrow().get(slot_idx).cloned();
+            if let Some(item) = item {
+                bind_card_to_item(
+                    &bound,
+                    slot_idx,
+                    &item,
+                    &self.bound_pictures,
+                    &self.texture_cache,
+                    &self.worker,
+                );
+            }
+        }
+
+        if target_idx == 0 {
+            self.container.vadjustment().set_value(0.0);
+        }
+        self.select_index(target_idx);
     }
 
     pub fn invalidate_texture(&self, item_id: &str) {
@@ -398,14 +468,16 @@ impl GalleryView {
             self.selection.set_selected(gtk::INVALID_LIST_POSITION);
             return;
         }
-        if idx >= self.store.n_items() as usize {
-            self.flush_pending_tail(None);
+        let clamped = idx.min(len - 1);
+        let loaded = self.store.n_items() as usize;
+        if clamped + 12 >= loaded && loaded < len {
+            self.ensure_loaded_up_to(clamped + PAGE_STEP);
         }
-        let clamped = idx.min(len - 1) as u32;
-        self.worker.set_anchor(clamped as usize);
-        self.selection.set_selected(clamped);
+        let pos = clamped as u32;
+        self.worker.set_anchor(clamped);
+        self.selection.set_selected(pos);
         self.grid
-            .scroll_to(clamped, gtk::ListScrollFlags::NONE, None);
+            .scroll_to(pos, gtk::ListScrollFlags::NONE, None);
     }
 
     pub fn visible_columns(&self) -> usize {
