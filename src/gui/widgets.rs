@@ -1,0 +1,430 @@
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gtk4 as gtk;
+use gtk::prelude::*;
+use gtk::{glib, pango};
+
+use crate::cli::SourceFilter;
+use crate::model::HistoryItem;
+use crate::vim::VimMode;
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum ToastKind {
+    Ok,
+    Warn,
+    Err,
+}
+
+#[derive(Clone)]
+pub struct TopBar {
+    pub root: gtk::Box,
+    pub tab_all: gtk::Button,
+    pub tab_saved: gtk::Button,
+    pub tab_clip: gtk::Button,
+    pub search_entry: gtk::SearchEntry,
+    pub capture_btn: gtk::Button,
+    pub refresh_btn: gtk::Button,
+}
+
+impl TopBar {
+    pub fn new() -> Self {
+        let root = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        root.add_css_class("topbar");
+
+        let brand = gtk::Label::new(Some("tack"));
+        brand.add_css_class("brand-pill");
+
+        let tab_all = gtk::Button::with_label("[1] All");
+        tab_all.add_css_class("source-tab");
+        tab_all.set_focusable(false);
+
+        let tab_saved = gtk::Button::with_label("[2] Saved");
+        tab_saved.add_css_class("source-tab");
+        tab_saved.set_focusable(false);
+
+        let tab_clip = gtk::Button::with_label("[3] Clipboard");
+        tab_clip.add_css_class("source-tab");
+        tab_clip.set_focusable(false);
+
+        let search_entry = gtk::SearchEntry::new();
+        search_entry.add_css_class("search-input");
+        search_entry.set_placeholder_text(Some("/ search filename, dims, clip, saved..."));
+        search_entry.set_hexpand(true);
+        search_entry.set_can_focus(false);
+
+        let capture_btn = gtk::Button::with_label("Capture [c]");
+        capture_btn.add_css_class("mocha-btn-accent");
+        capture_btn.set_focusable(false);
+
+        let refresh_btn = gtk::Button::with_label("Refresh [r]");
+        refresh_btn.add_css_class("mocha-btn");
+        refresh_btn.set_focusable(false);
+
+        root.append(&brand);
+        root.append(&tab_all);
+        root.append(&tab_saved);
+        root.append(&tab_clip);
+        root.append(&search_entry);
+        root.append(&capture_btn);
+        root.append(&refresh_btn);
+
+        Self {
+            root,
+            tab_all,
+            tab_saved,
+            tab_clip,
+            search_entry,
+            capture_btn,
+            refresh_btn,
+        }
+    }
+
+    pub fn update_tabs(&self, active: SourceFilter, saved_count: usize, clip_count: usize) {
+        let total = saved_count + clip_count;
+        self.tab_all.set_label(&format!("[1] All ({total})"));
+        self.tab_saved
+            .set_label(&format!("[2] Saved ({saved_count})"));
+        self.tab_clip
+            .set_label(&format!("[3] Clipboard ({clip_count})"));
+
+        for (btn, filter) in [
+            (&self.tab_all, SourceFilter::All),
+            (&self.tab_saved, SourceFilter::Saved),
+            (&self.tab_clip, SourceFilter::Clipboard),
+        ] {
+            if active == filter {
+                btn.add_css_class("active");
+            } else {
+                btn.remove_css_class("active");
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ActionBar {
+    pub root: gtk::Box,
+    title: gtk::Label,
+    subtitle: gtk::Label,
+    pub copy_btn: gtk::Button,
+    pub path_btn: gtk::Button,
+    pub save_btn: gtk::Button,
+    pub preview_btn: gtk::Button,
+    pub delete_btn: gtk::Button,
+}
+
+impl ActionBar {
+    pub fn new() -> Self {
+        let root = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        root.add_css_class("action-strip");
+
+        let info = gtk::Box::new(gtk::Orientation::Vertical, 1);
+        info.set_hexpand(true);
+
+        let title = gtk::Label::new(Some("No item selected"));
+        title.add_css_class("action-title");
+        title.set_xalign(0.0);
+        title.set_ellipsize(pango::EllipsizeMode::Middle);
+        title.set_single_line_mode(true);
+
+        let subtitle = gtk::Label::new(Some(""));
+        subtitle.add_css_class("action-sub");
+        subtitle.set_xalign(0.0);
+        subtitle.set_ellipsize(pango::EllipsizeMode::End);
+        subtitle.set_single_line_mode(true);
+
+        info.append(&title);
+        info.append(&subtitle);
+
+        let copy_btn = gtk::Button::with_label("Copy [y]");
+        copy_btn.add_css_class("mocha-btn-accent");
+        copy_btn.set_focusable(false);
+
+        let path_btn = gtk::Button::with_label("Path [Y]");
+        path_btn.add_css_class("mocha-btn");
+        path_btn.set_focusable(false);
+
+        let save_btn = gtk::Button::with_label("Save [s]");
+        save_btn.add_css_class("mocha-btn-green");
+        save_btn.set_focusable(false);
+
+        let preview_btn = gtk::Button::with_label("Preview [Enter]");
+        preview_btn.add_css_class("mocha-btn");
+        preview_btn.set_focusable(false);
+
+        let delete_btn = gtk::Button::with_label("Delete [d]");
+        delete_btn.add_css_class("mocha-btn-danger");
+        delete_btn.set_focusable(false);
+
+        root.append(&info);
+        root.append(&copy_btn);
+        root.append(&path_btn);
+        root.append(&save_btn);
+        root.append(&preview_btn);
+        root.append(&delete_btn);
+
+        Self {
+            root,
+            title,
+            subtitle,
+            copy_btn,
+            path_btn,
+            save_btn,
+            preview_btn,
+            delete_btn,
+        }
+    }
+
+    pub fn set_item(&self, item: Option<&HistoryItem>) {
+        match item {
+            Some(item) => {
+                self.title.set_text(&item.label);
+                let sub = match item.saved_path() {
+                    Some(p) => format!("{} · {}", item.summary_line(), p.display()),
+                    None => item.summary_line(),
+                };
+                self.subtitle.set_text(&sub);
+                self.copy_btn.set_sensitive(true);
+                self.path_btn.set_sensitive(true);
+                self.save_btn.set_sensitive(item.is_clipboard());
+                self.preview_btn.set_sensitive(true);
+                self.delete_btn.set_sensitive(item.is_saved() || item.cliphist_id().is_some());
+            }
+            None => {
+                self.title.set_text("No item selected");
+                self.subtitle.set_text("Press [c] to capture or [r] to refresh");
+                self.copy_btn.set_sensitive(false);
+                self.path_btn.set_sensitive(false);
+                self.save_btn.set_sensitive(false);
+                self.preview_btn.set_sensitive(false);
+                self.delete_btn.set_sensitive(false);
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct StatusLine {
+    pub root: gtk::Box,
+    mode_label: gtk::Label,
+    filter_label: gtk::Label,
+    toast_label: gtk::Label,
+    right_label: gtk::Label,
+    toast_seq: Rc<Cell<u64>>,
+}
+
+impl StatusLine {
+    pub fn new() -> Self {
+        let root = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        root.add_css_class("statusline");
+
+        let mode_label = gtk::Label::new(Some("NORMAL"));
+        mode_label.add_css_class("mode-pill");
+        mode_label.add_css_class("mode-normal");
+
+        let filter_label = gtk::Label::new(None);
+        filter_label.add_css_class("status-info");
+
+        let toast_label = gtk::Label::new(None);
+        toast_label.set_hexpand(true);
+        toast_label.set_xalign(0.0);
+        toast_label.set_ellipsize(pango::EllipsizeMode::End);
+        toast_label.set_single_line_mode(true);
+
+        let right_label = gtk::Label::new(Some("0/0 · ? help"));
+        right_label.add_css_class("status-info");
+
+        root.append(&mode_label);
+        root.append(&filter_label);
+        root.append(&toast_label);
+        root.append(&right_label);
+
+        Self {
+            root,
+            mode_label,
+            filter_label,
+            toast_label,
+            right_label,
+            toast_seq: Rc::new(Cell::new(0)),
+        }
+    }
+
+    pub fn set_mode(&self, mode: VimMode) {
+        self.mode_label.set_text(mode.badge());
+        for cls in [
+            "mode-normal",
+            "mode-preview",
+            "mode-search",
+            "mode-confirm",
+            "mode-help",
+        ] {
+            self.mode_label.remove_css_class(cls);
+        }
+        let active_cls = match mode {
+            VimMode::Normal => "mode-normal",
+            VimMode::Preview => "mode-preview",
+            VimMode::Search => "mode-search",
+            VimMode::ConfirmDelete => "mode-confirm",
+            VimMode::Help => "mode-help",
+        };
+        self.mode_label.add_css_class(active_cls);
+    }
+
+    pub fn set_filter(&self, query: &str) {
+        if query.trim().is_empty() {
+            self.filter_label.set_text("");
+        } else {
+            self.filter_label.set_text(&format!("filter: /{query}"));
+        }
+    }
+
+    pub fn set_cursor_info(&self, idx: usize, total: usize, item: Option<&HistoryItem>) {
+        let pos = if total == 0 {
+            "0/0".to_string()
+        } else {
+            format!("{}/{}", idx + 1, total)
+        };
+        match item {
+            Some(item) => {
+                self.right_label
+                    .set_text(&format!("{pos} · {} · ? help", item.summary_line()));
+            }
+            None => {
+                self.right_label.set_text(&format!("{pos} · ? help"));
+            }
+        }
+    }
+
+    pub fn set_persistent_prompt(&self, text: &str, kind: ToastKind) {
+        self.toast_seq.set(self.toast_seq.get().wrapping_add(1));
+        self.apply_toast_style(kind);
+        self.toast_label.set_text(text);
+    }
+
+    pub fn show_toast(&self, text: &str, kind: ToastKind) {
+        let seq = self.toast_seq.get().wrapping_add(1);
+        self.toast_seq.set(seq);
+        self.apply_toast_style(kind);
+        self.toast_label.set_text(text);
+
+        let toast_label = self.toast_label.clone();
+        let toast_seq = Rc::clone(&self.toast_seq);
+        glib::timeout_add_local_once(Duration::from_millis(2600), move || {
+            if toast_seq.get() == seq {
+                toast_label.set_text("");
+            }
+        });
+    }
+
+    pub fn clear_toast(&self) {
+        self.toast_seq.set(self.toast_seq.get().wrapping_add(1));
+        self.toast_label.set_text("");
+    }
+
+    fn apply_toast_style(&self, kind: ToastKind) {
+        for cls in ["toast-ok", "toast-warn", "toast-err"] {
+            self.toast_label.remove_css_class(cls);
+        }
+        let cls = match kind {
+            ToastKind::Ok => "toast-ok",
+            ToastKind::Warn => "toast-warn",
+            ToastKind::Err => "toast-err",
+        };
+        self.toast_label.add_css_class(cls);
+    }
+}
+
+pub fn build_help_overlay() -> gtk::Box {
+    let backdrop = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    backdrop.add_css_class("help-backdrop");
+    backdrop.set_hexpand(true);
+    backdrop.set_vexpand(true);
+    backdrop.set_halign(gtk::Align::Fill);
+    backdrop.set_valign(gtk::Align::Fill);
+    backdrop.set_visible(false);
+
+    let center = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    center.add_css_class("help-card");
+    center.set_halign(gtk::Align::Center);
+    center.set_valign(gtk::Align::Center);
+    center.set_hexpand(true);
+    center.set_vexpand(true);
+    center.set_margin_top(40);
+    center.set_margin_bottom(40);
+
+    let title = gtk::Label::new(Some("tack — Vim Keybindings"));
+    title.add_css_class("help-title");
+    title.set_xalign(0.0);
+    center.append(&title);
+
+    let cols = gtk::Box::new(gtk::Orientation::Horizontal, 28);
+
+    let left = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    add_help_section(&left, "NORMAL (Gallery)");
+    add_help_rows(
+        &left,
+        &[
+            ("h / j / k / l", "Move grid cursor (or arrows)"),
+            ("gg / G", "Jump to top / bottom"),
+            ("Ctrl-d / Ctrl-u", "Half-page down / up"),
+            ("Enter / Space", "Open full-res Preview"),
+            ("y / Ctrl-c", "Copy image to top of clipboard"),
+            ("Y", "Copy image file path"),
+            ("s", "Save clipboard image to disk"),
+            ("d / Delete", "Delete item (with confirmation)"),
+        ],
+    );
+
+    let right = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    add_help_section(&right, "TABS & TOOLS");
+    add_help_rows(
+        &right,
+        &[
+            ("1 / 2 / 3", "All / Saved / Clipboard"),
+            ("Tab / S-Tab", "Cycle source tabs"),
+            ("/", "Live search filter"),
+            ("c", "Capture new region screenshot"),
+            ("r", "Refresh saved & clipboard"),
+            ("Esc / q", "Clear filter / quit"),
+        ],
+    );
+    add_help_section(&right, "PREVIEW");
+    add_help_rows(
+        &right,
+        &[
+            ("h / l", "Previous / Next image"),
+            ("+ / - / 0 / f", "Zoom in / out / 100% / Fit"),
+            ("Esc / Enter", "Return to Gallery"),
+        ],
+    );
+
+    cols.append(&left);
+    cols.append(&right);
+    center.append(&cols);
+
+    let footer = gtk::Label::new(Some("Press ? or Esc to close"));
+    footer.add_css_class("status-muted");
+    footer.set_xalign(0.0);
+    center.append(&footer);
+
+    backdrop.append(&center);
+    backdrop
+}
+
+fn add_help_section(parent: &gtk::Box, heading: &str) {
+    let lbl = gtk::Label::new(Some(heading));
+    lbl.add_css_class("help-section");
+    lbl.set_xalign(0.0);
+    parent.append(&lbl);
+}
+
+fn add_help_rows(parent: &gtk::Box, rows: &[(&str, &str)]) {
+    for (k, desc) in rows {
+        let lbl = gtk::Label::new(Some(&format!("{k:<16} {desc}")));
+        lbl.add_css_class("help-row");
+        lbl.set_xalign(0.0);
+        parent.append(&lbl);
+    }
+}

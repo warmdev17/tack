@@ -1,0 +1,378 @@
+use gtk4 as gtk;
+use gtk::gdk;
+
+pub const CATPPUCCIN_MOCHA_CSS: &str = r#"
+/* Catppuccin Mocha Tokens:
+ * Crust   #11111b | Mantle   #181825 | Base     #1e1e2e
+ * Surface0 #313244 | Surface1 #45475a | Surface2 #585b70
+ * Text    #cdd6f4 | Subtext0 #a6adc8 | Overlay0 #6c7086
+ * Mauve   #cba6f7 | Green    #a6e3a1 | Blue     #89b4fa
+ * Red     #f38ba8 | Yellow   #f9e2af | Peach    #fab387
+ */
+
+* {
+    font-family: "JetBrainsMono Nerd Font", "JetBrains Mono", monospace;
+}
+
+window,
+.tack-root {
+    background-color: #1e1e2e;
+    color: #cdd6f4;
+}
+
+.topbar {
+    background-color: #181825;
+    border-bottom: 1px solid #313244;
+    padding: 8px 12px;
+}
+
+.brand-pill {
+    background-color: #313244;
+    color: #cba6f7;
+    font-weight: 700;
+    font-size: 13px;
+    padding: 5px 10px;
+    border-radius: 7px;
+}
+
+button.source-tab {
+    background-color: #313244;
+    color: #a6adc8;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 5px 11px;
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: none;
+    background-image: none;
+}
+
+button.source-tab:hover {
+    background-color: #45475a;
+    color: #cdd6f4;
+}
+
+button.source-tab.active {
+    background-color: #cba6f7;
+    color: #11111b;
+    font-weight: 700;
+}
+
+entry.search-input,
+searchentry.search-input {
+    background-color: #313244;
+    color: #cdd6f4;
+    caret-color: #cba6f7;
+    border: 1px solid #45475a;
+    border-radius: 7px;
+    padding: 4px 10px;
+    min-height: 28px;
+    font-size: 12px;
+}
+
+entry.search-input:focus,
+searchentry.search-input:focus {
+    border-color: #89b4fa;
+}
+
+button.mocha-btn {
+    background-color: #313244;
+    color: #cdd6f4;
+    border: 1px solid #45475a;
+    border-radius: 7px;
+    padding: 5px 11px;
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: none;
+    background-image: none;
+}
+
+button.mocha-btn:hover {
+    background-color: #45475a;
+    border-color: #585b70;
+}
+
+button.mocha-btn:disabled {
+    opacity: 0.45;
+}
+
+button.mocha-btn-accent {
+    background-color: rgba(203, 166, 247, 0.18);
+    color: #cba6f7;
+    border: 1px solid rgba(203, 166, 247, 0.45);
+    border-radius: 7px;
+    padding: 5px 12px;
+    font-size: 12px;
+    font-weight: 700;
+    box-shadow: none;
+    background-image: none;
+}
+
+button.mocha-btn-accent:hover {
+    background-color: #cba6f7;
+    color: #11111b;
+}
+
+button.mocha-btn-green {
+    background-color: rgba(166, 227, 161, 0.16);
+    color: #a6e3a1;
+    border: 1px solid rgba(166, 227, 161, 0.45);
+    border-radius: 7px;
+    padding: 5px 12px;
+    font-size: 12px;
+    font-weight: 700;
+    box-shadow: none;
+    background-image: none;
+}
+
+button.mocha-btn-green:hover {
+    background-color: #a6e3a1;
+    color: #11111b;
+}
+
+button.mocha-btn-danger {
+    background-color: rgba(243, 139, 168, 0.14);
+    color: #f38ba8;
+    border: 1px solid rgba(243, 139, 168, 0.4);
+    border-radius: 7px;
+    padding: 5px 11px;
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: none;
+    background-image: none;
+}
+
+button.mocha-btn-danger:hover {
+    background-color: #f38ba8;
+    color: #11111b;
+}
+
+.gallery-scroll {
+    background-color: #1e1e2e;
+}
+
+gridview.tack-grid {
+    background-color: #1e1e2e;
+    padding: 12px;
+}
+
+gridview.tack-grid > child {
+    background-color: transparent;
+    padding: 4px;
+    border-radius: 11px;
+    outline: none;
+}
+
+gridview.tack-grid > child:hover .thumb-card {
+    background-color: #3a3c50;
+    border-color: #585b70;
+}
+
+gridview.tack-grid > child:selected,
+gridview.tack-grid > child:selected:focus {
+    background-color: transparent;
+}
+
+gridview.tack-grid > child:selected .thumb-card {
+    background-color: #313244;
+    border: 2px solid #cba6f7;
+    box-shadow: 0 0 0 1px rgba(203, 166, 247, 0.35);
+}
+
+.thumb-card {
+    background-color: #313244;
+    border: 2px solid #45475a;
+    border-radius: 10px;
+    padding: 8px;
+}
+
+.thumb-frame {
+    background-color: #181825;
+    border-radius: 7px;
+    min-width: 184px;
+    min-height: 126px;
+}
+
+.thumb-label {
+    color: #cdd6f4;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.thumb-meta {
+    color: #a6adc8;
+    font-size: 10px;
+}
+
+.badge-saved {
+    background-color: rgba(166, 227, 161, 0.16);
+    color: #a6e3a1;
+    border: 1px solid rgba(166, 227, 161, 0.35);
+    border-radius: 5px;
+    padding: 1px 6px;
+    font-size: 10px;
+    font-weight: 700;
+}
+
+.badge-clip {
+    background-color: rgba(137, 180, 250, 0.16);
+    color: #89b4fa;
+    border: 1px solid rgba(137, 180, 250, 0.35);
+    border-radius: 5px;
+    padding: 1px 6px;
+    font-size: 10px;
+    font-weight: 700;
+}
+
+.action-strip {
+    background-color: #181825;
+    border-top: 1px solid #313244;
+    padding: 7px 12px;
+}
+
+.action-title {
+    color: #cdd6f4;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.action-sub {
+    color: #a6adc8;
+    font-size: 11px;
+}
+
+.preview-header {
+    background-color: #181825;
+    border-bottom: 1px solid #313244;
+    padding: 8px 12px;
+}
+
+.preview-canvas {
+    background-color: #11111b;
+}
+
+.zoom-pill {
+    background-color: #313244;
+    color: #a6adc8;
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.statusline {
+    background-color: #11111b;
+    border-top: 1px solid #313244;
+    padding: 5px 12px;
+    font-size: 11px;
+}
+
+.mode-pill {
+    border-radius: 5px;
+    padding: 2px 8px;
+    font-weight: 700;
+    font-size: 11px;
+    color: #11111b;
+}
+
+.mode-normal {
+    background-color: #cba6f7;
+}
+
+.mode-preview {
+    background-color: #a6e3a1;
+}
+
+.mode-search {
+    background-color: #89b4fa;
+}
+
+.mode-confirm {
+    background-color: #f38ba8;
+}
+
+.mode-help {
+    background-color: #f9e2af;
+}
+
+.toast-ok {
+    color: #a6e3a1;
+    font-weight: 600;
+}
+
+.toast-err {
+    color: #f38ba8;
+    font-weight: 700;
+}
+
+.toast-warn {
+    color: #f9e2af;
+    font-weight: 700;
+}
+
+.status-muted {
+    color: #6c7086;
+}
+
+.status-info {
+    color: #a6adc8;
+}
+
+.help-backdrop {
+    background-color: rgba(17, 17, 27, 0.72);
+}
+
+.help-card {
+    background-color: #181825;
+    border: 1px solid #cba6f7;
+    border-radius: 12px;
+    padding: 20px 24px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+
+.help-title {
+    color: #cba6f7;
+    font-size: 15px;
+    font-weight: 700;
+}
+
+.help-section {
+    color: #89b4fa;
+    font-size: 12px;
+    font-weight: 700;
+    margin-top: 6px;
+}
+
+.help-row {
+    color: #cdd6f4;
+    font-size: 11px;
+}
+
+.empty-state {
+    color: #6c7086;
+    font-size: 13px;
+}
+
+scrollbar slider {
+    background-color: #45475a;
+    border-radius: 4px;
+    min-width: 6px;
+    min-height: 6px;
+}
+
+scrollbar slider:hover {
+    background-color: #6c7086;
+}
+"#;
+
+pub fn install_css() {
+    if let Some(display) = gdk::Display::default() {
+        let provider = gtk::CssProvider::new();
+        provider.load_from_string(CATPPUCCIN_MOCHA_CSS);
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+}
