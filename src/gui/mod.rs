@@ -300,6 +300,8 @@ impl AppController {
                     no_pointer: false,
                     open_gui: false,
                     backend: Some(BackendChoice::Auto),
+                    sound: None,
+                    no_sound: false,
                 };
                 let res = capture::run_capture(&cfg, &args);
                 let _ = tx.send_blocking(res);

@@ -20,6 +20,7 @@ pub struct Config {
     pub rofi_default_limit: usize,
     pub copy_closes_gui: bool,
     pub delete_to_trash: bool,
+    pub sound: String,
 }
 
 impl Default for Config {
@@ -34,6 +35,7 @@ impl Default for Config {
             rofi_default_limit: 50,
             copy_closes_gui: false,
             delete_to_trash: true,
+            sound: "builtin".to_string(),
         }
     }
 }
@@ -91,6 +93,26 @@ impl Config {
         let parsed: Self = toml::from_str(&raw)
             .with_context(|| format!("failed parsing TOML config at {}", path.display()))?;
         Ok(parsed)
+    }
+
+    pub fn save(&self) -> Result<()> {
+        self.save_to_path(&Self::config_path())
+    }
+
+    pub fn save_to_path(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("failed creating config dir {}", parent.display()))?;
+        }
+        let toml_text = toml::to_string_pretty(self).context("failed serializing config TOML")?;
+        let tmp = path.with_file_name(format!(".config.{}.tmp", std::process::id()));
+        fs::write(&tmp, toml_text)
+            .with_context(|| format!("failed writing temp config at {}", tmp.display()))?;
+        fs::rename(&tmp, path).with_context(|| {
+            let _ = fs::remove_file(&tmp);
+            format!("failed saving config to {}", path.display())
+        })?;
+        Ok(())
     }
 
     pub fn expand_tilde(input: &str) -> PathBuf {
@@ -211,5 +233,22 @@ copy_closes_gui = true
         fs::write(&first, b"x").unwrap();
         let second = cfg.next_capture_path();
         assert_eq!(second, dir.path().join("FixedName-1.png"));
+    }
+
+    #[test]
+    fn save_and_load_roundtrip_preserves_sound_and_defaults() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("tack/config.toml");
+        let cfg = Config {
+            sound: "soft".to_string(),
+            rofi_default_limit: 33,
+            ..Config::default()
+        };
+        cfg.save_to_path(&path).unwrap();
+
+        let loaded = Config::load_from_path(&path).unwrap();
+        assert_eq!(loaded.sound, "soft");
+        assert_eq!(loaded.rofi_default_limit, 33);
+        assert_eq!(loaded.thumb_size, 320);
     }
 }

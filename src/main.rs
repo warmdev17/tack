@@ -9,12 +9,13 @@ use tack::actions::{self, ResolvedTarget};
 use tack::cache::CacheManager;
 use tack::capture::{self, CaptureOutcome};
 use tack::cli::{
-    CacheAction, Cli, Command, GuiArgs, ListFormat, RofiAction, SourceFilter,
+    CacheAction, Cli, Command, GuiArgs, ListFormat, RofiAction, SoundAction, SourceFilter,
 };
 use tack::config::Config;
 use tack::gui;
 use tack::model::{HistoryItem, human_size};
 use tack::rofi;
+use tack::sound::{self, SoundSpec};
 use tack::sources;
 
 #[derive(Serialize)]
@@ -38,7 +39,7 @@ fn main() -> ExitCode {
 
 fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
-    let config = Config::load()?;
+    let mut config = Config::load()?;
 
     match cli.command.unwrap_or_else(|| Command::Gui(GuiArgs::default())) {
         Command::Gui(args) => {
@@ -205,6 +206,80 @@ fn run() -> Result<ExitCode> {
                     );
                 }
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Sound(args) => handle_sound_command(&mut config, args.action.unwrap_or(SoundAction::Status)),
+    }
+}
+
+fn handle_sound_command(config: &mut Config, action: SoundAction) -> Result<ExitCode> {
+    let cache_root = Config::cache_root();
+    match action {
+        SoundAction::Status => {
+            let spec = SoundSpec::parse(&config.sound);
+            let detail = match &spec {
+                SoundSpec::BuiltinShutter => "built-in mechanical camera shutter".to_string(),
+                SoundSpec::BuiltinSoft => "built-in soft pop".to_string(),
+                SoundSpec::None => "muted".to_string(),
+                SoundSpec::File(p) => {
+                    if p.is_file() {
+                        p.display().to_string()
+                    } else {
+                        format!("{} (missing, falls back to builtin)", p.display())
+                    }
+                }
+            };
+            println!("Sound: {} ({detail})", config.sound);
+            Ok(ExitCode::SUCCESS)
+        }
+        SoundAction::List => {
+            let current = SoundSpec::parse(&config.sound);
+            let dirs = sound::default_sound_dirs();
+            let choices = sound::discover_sounds(&config.sound, &dirs);
+            for choice in choices {
+                let marker = if choice.spec == current { "*" } else { " " };
+                println!("{marker} {}\t{}\t{}", choice.value, choice.label, choice.subtitle);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        SoundAction::Set { value } => {
+            let spec = SoundSpec::parse(&value);
+            if let SoundSpec::File(ref path) = spec
+                && !path.is_file()
+            {
+                anyhow::bail!("sound file not found: {}", path.display());
+            }
+            config.sound = spec.to_config_value();
+            config.save()?;
+            println!("Sound set to: {}", config.sound);
+            if spec != SoundSpec::None {
+                let _ = sound::play_sound_detached(&spec, &cache_root);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        SoundAction::Pick => {
+            let dirs = sound::default_sound_dirs();
+            let choices = sound::discover_sounds(&config.sound, &dirs);
+            let Some(chosen) = sound::run_rofi_sound_picker(&choices, &config.sound)? else {
+                return Ok(ExitCode::from(1));
+            };
+            config.sound = chosen.value.clone();
+            config.save()?;
+            println!("Sound set to: {} ({})", chosen.label, config.sound);
+            if chosen.spec != SoundSpec::None {
+                let _ = sound::play_sound_detached(&chosen.spec, &cache_root);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        SoundAction::Test { value } => {
+            let spec = SoundSpec::parse(value.as_deref().unwrap_or(&config.sound));
+            sound::play_sound_blocking(&spec, &cache_root)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        SoundAction::Off => {
+            config.sound = "none".to_string();
+            config.save()?;
+            println!("Sound muted (none)");
             Ok(ExitCode::SUCCESS)
         }
     }

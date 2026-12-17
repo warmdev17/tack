@@ -7,5 +7,6 @@ pub mod config;
 pub mod gui;
 pub mod model;
 pub mod rofi;
+pub mod sound;
 pub mod sources;
 pub mod vim;

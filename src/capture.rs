@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::cli::{BackendChoice, CaptureArgs, CaptureMode};
 use crate::clipboard;
 use crate::config::Config;
+use crate::sound::{self, SoundSpec};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum ResolvedBackend {
@@ -280,6 +281,14 @@ fn run_niri_action(
     }))
 }
 
+pub fn effective_capture_sound(config: &Config, args: &CaptureArgs) -> SoundSpec {
+    if args.no_sound {
+        SoundSpec::None
+    } else {
+        SoundSpec::parse(args.sound.as_deref().unwrap_or(&config.sound))
+    }
+}
+
 pub fn run_capture(config: &Config, args: &CaptureArgs) -> Result<CaptureOutcome> {
     let backend_choice = args.backend.unwrap_or(config.capture_backend);
     let backend = resolve_backend(backend_choice);
@@ -297,7 +306,7 @@ pub fn run_capture(config: &Config, args: &CaptureArgs) -> Result<CaptureOutcome
         None
     };
 
-    match backend {
+    let outcome = match backend {
         ResolvedBackend::Niri => {
             if args.save_only {
                 bail!("`--save-only` is not supported by `--backend niri` (niri always writes to clipboard); omit `--backend niri` to use grim");
@@ -307,30 +316,31 @@ pub fn run_capture(config: &Config, args: &CaptureArgs) -> Result<CaptureOutcome
                     if args.clipboard_only {
                         bail!("`region --clipboard-only` is not supported by `--backend niri`");
                     }
-                    run_niri_action("screenshot", None, dest_path.as_deref(), include_pointer)
+                    run_niri_action("screenshot", None, dest_path.as_deref(), include_pointer)?
                 }
                 CaptureMode::Screen => run_niri_action(
                     "screenshot-screen",
                     Some(should_save),
                     dest_path.as_deref(),
                     include_pointer,
-                ),
+                )?,
                 CaptureMode::Window => run_niri_action(
                     "screenshot-window",
                     Some(should_save),
                     dest_path.as_deref(),
                     include_pointer,
-                ),
+                )?,
             }
         }
         ResolvedBackend::Grim => match args.mode {
             CaptureMode::Region => {
-                let Some(geom) = run_slurp()? else {
-                    return Ok(CaptureOutcome::Cancelled);
-                };
-                let bytes = run_grim_png(Some(&geom), None, include_pointer)?;
-                let res = persist_and_copy(&bytes, dest_path.as_deref(), should_copy)?;
-                Ok(CaptureOutcome::Captured(res))
+                if let Some(geom) = run_slurp()? {
+                    let bytes = run_grim_png(Some(&geom), None, include_pointer)?;
+                    let res = persist_and_copy(&bytes, dest_path.as_deref(), should_copy)?;
+                    CaptureOutcome::Captured(res)
+                } else {
+                    CaptureOutcome::Cancelled
+                }
             }
             CaptureMode::Screen => {
                 let focused = if args.all_outputs {
@@ -340,31 +350,40 @@ pub fn run_capture(config: &Config, args: &CaptureArgs) -> Result<CaptureOutcome
                 };
                 let bytes = run_grim_png(None, focused.as_deref(), include_pointer)?;
                 let res = persist_and_copy(&bytes, dest_path.as_deref(), should_copy)?;
-                Ok(CaptureOutcome::Captured(res))
+                CaptureOutcome::Captured(res)
             }
             CaptureMode::Window => {
                 if backend_choice == BackendChoice::Auto && !args.save_only && is_niri_session() {
-                    return run_niri_action(
+                    run_niri_action(
                         "screenshot-window",
                         Some(should_save),
                         dest_path.as_deref(),
                         include_pointer,
-                    );
-                }
-                let geom = if let Some(g) = detect_focused_window_geometry() {
-                    g
+                    )?
                 } else {
-                    let Some(g) = run_slurp()? else {
-                        return Ok(CaptureOutcome::Cancelled);
+                    let geom = if let Some(g) = detect_focused_window_geometry() {
+                        Some(g)
+                    } else {
+                        run_slurp()?
                     };
-                    g
-                };
-                let bytes = run_grim_png(Some(&geom), None, include_pointer)?;
-                let res = persist_and_copy(&bytes, dest_path.as_deref(), should_copy)?;
-                Ok(CaptureOutcome::Captured(res))
+                    if let Some(geom) = geom {
+                        let bytes = run_grim_png(Some(&geom), None, include_pointer)?;
+                        let res = persist_and_copy(&bytes, dest_path.as_deref(), should_copy)?;
+                        CaptureOutcome::Captured(res)
+                    } else {
+                        CaptureOutcome::Cancelled
+                    }
+                }
             }
         },
+    };
+
+    if matches!(outcome, CaptureOutcome::Captured(_)) {
+        let sound_spec = effective_capture_sound(config, args);
+        let _ = sound::play_sound_detached(&sound_spec, &Config::cache_root());
     }
+
+    Ok(outcome)
 }
 
 #[cfg(test)]
@@ -418,6 +437,38 @@ mod tests {
         assert_eq!(
             parse_sway_focused_window_geometry(json).as_deref(),
             Some("10,20 500x400")
+        );
+    }
+
+    #[test]
+    fn effective_capture_sound_respects_no_sound_and_override() {
+        let cfg = Config {
+            sound: "soft".to_string(),
+            ..Config::default()
+        };
+        let base_args = CaptureArgs {
+            mode: CaptureMode::Region,
+            clipboard_only: false,
+            save_only: false,
+            output: None,
+            all_outputs: false,
+            no_pointer: false,
+            open_gui: false,
+            backend: None,
+            sound: None,
+            no_sound: false,
+        };
+        assert_eq!(effective_capture_sound(&cfg, &base_args), SoundSpec::BuiltinSoft);
+
+        let mut muted = base_args.clone();
+        muted.no_sound = true;
+        assert_eq!(effective_capture_sound(&cfg, &muted), SoundSpec::None);
+
+        let mut overridden = base_args;
+        overridden.sound = Some("builtin".to_string());
+        assert_eq!(
+            effective_capture_sound(&cfg, &overridden),
+            SoundSpec::BuiltinShutter
         );
     }
 }

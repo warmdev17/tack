@@ -47,6 +47,8 @@ pub enum Command {
     },
     /// Inspect or clean tack's thumbnail/export cache
     Cache(CacheArgs),
+    /// Configure, list, pick, or test the capture sound
+    Sound(SoundArgs),
 }
 
 #[derive(Args, Debug, Clone, Default)]
@@ -84,6 +86,12 @@ pub struct CaptureArgs {
     /// Capture backend override
     #[arg(long, value_enum)]
     pub backend: Option<BackendChoice>,
+    /// Override capture sound for this shot (builtin, soft, none, or path)
+    #[arg(long, conflicts_with = "no_sound")]
+    pub sound: Option<String>,
+    /// Disable capture sound for this shot
+    #[arg(long, conflicts_with = "sound")]
+    pub no_sound: bool,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -116,6 +124,28 @@ pub struct RofiArgs {
 pub struct CacheArgs {
     #[arg(value_enum, default_value_t = CacheAction::Status)]
     pub action: CacheAction,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct SoundArgs {
+    #[command(subcommand)]
+    pub action: Option<SoundAction>,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum SoundAction {
+    /// Show the currently configured capture sound
+    Status,
+    /// List built-in presets and discovered local sound files
+    List,
+    /// Set capture sound (builtin, soft, none, or path to audio file)
+    Set { value: String },
+    /// Pick capture sound interactively via rofi
+    Pick,
+    /// Play the current or specified capture sound
+    Test { value: Option<String> },
+    /// Mute capture sound (shortcut for `set none`)
+    Off,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum, Serialize, Deserialize, Default)]
@@ -229,6 +259,34 @@ mod tests {
                 assert_eq!(args.rofi_args, vec!["-theme", "foo.rasi"]);
             }
             other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn capture_sound_flags_parse_and_conflict() {
+        let cli = Cli::try_parse_from(["tack", "capture", "--sound", "soft"]).unwrap();
+        match cli.command.unwrap() {
+            Command::Capture(args) => {
+                assert_eq!(args.sound.as_deref(), Some("soft"));
+                assert!(!args.no_sound);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        assert!(Cli::try_parse_from(["tack", "capture", "--sound", "soft", "--no-sound"]).is_err());
+    }
+
+    #[test]
+    fn sound_subcommands_parse() {
+        for argv in [
+            vec!["tack", "sound"],
+            vec!["tack", "sound", "list"],
+            vec!["tack", "sound", "set", "soft"],
+            vec!["tack", "sound", "pick"],
+            vec!["tack", "sound", "test", "builtin"],
+            vec!["tack", "sound", "off"],
+        ] {
+            assert!(Cli::try_parse_from(argv).is_ok());
         }
     }
 }
