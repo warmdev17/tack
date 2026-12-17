@@ -1,37 +1,33 @@
 # PROJECT_STATE — `tack`
 
-- **Updated:** 2026-12-17T20:45:00+07:00
-- **Branch / Commit:** `main` @ `7d539d7`
-- **Objective:** Native-Rust Wayland screenshot capture CLI, GTK4 Catppuccin Mocha + JetBrains Mono + Vim-mode visual history gallery/viewer, and `rofi` thumbnail picker.
+- **Updated:** 2026-12-17T22:14:00+07:00
+- **Branch / Commit:** `main` @ `f258e9a` (plus this `PROJECT_STATE.md` update)
+- **Objective:** Native-Rust Wayland screenshot capture CLI, GTK4 Catppuccin Mocha + JetBrains Mono + Vim-mode visual history gallery/viewer, `rofi` thumbnail picker, and built-in/custom capture sound selection integrated with `niri`.
 
 ## Status
 - **Done:**
-  - Design spec ([2026-12-17-tack-design.md](docs/superpowers/specs/2026-12-17-tack-design.md)) and implementation plan ([2026-12-17-tack-implementation.md](docs/superpowers/plans/2026-12-17-tack-implementation.md)).
-  - CLI + TOML config (`src/cli.rs`, `src/config.rs`).
-  - Domain model & sources (`src/model.rs`, `src/sources/`): metadata-only `~/Pictures/Screenshots` scan, byte-safe `cliphist list`/`decode`/`delete` (with `<id>\t\n` stdin format), `wl-paste` fallback, top-15 `CLIP` -> `SAVED` -> older `CLIP` merge.
-  - Lazy thumbnail/export cache & detached `wl-copy` (`src/cache.rs`, `src/clipboard.rs`).
-  - Capture backends (`src/capture.rs`), actions (`src/actions.rs`), `rofi` formatter/picker (`src/rofi.rs`).
-  - Pure-Rust Vim FSM (`src/vim.rs`) and GTK4 Catppuccin Mocha GUI (`src/gui/`).
-  - CLI entrypoint & integration tests (`src/main.rs`, `tests/cli_integration.rs`).
-  - Optimized release binary built at `target/release/tack`.
+  - Core `tack` binary (CLI, `grim`/`slurp`/`niri` capture, `cliphist` + saved gallery, lazy thumbnail cache, `rofi` picker, Vim mode GTK4 GUI).
+  - Built-in synthesized WAV capture sounds (`builtin` camera shutter, `soft` pop, `none` muted) + local sound discovery (`~/Music/notfication`, `~/Music/sound`, `$XDG_DATA_HOME/tack/sounds`, `/usr/share/sounds/freedesktop/stereo`) + `PreviewPlayer` (`src/sound.rs`).
+  - Config persistence (`Config::save` with `sound` field), CLI `tack sound [status|list|set|pick|test|off]` & `tack capture --sound|--no-sound`.
+  - Vim `SoundPicker` mode (`S` key -> `j/k/p/Space/f/Enter/Esc`) + GTK4 `SoundOverlay` + `FileDialog` audio file browser (`src/vim.rs`, `src/gui/`).
+  - Installed updated binary to `/home/warmdev/.cargo/bin/tack`.
+  - Created `/home/warmdev/.config/tack/config.toml` pointing `sound = "~/Music/notfication/screenshot.wav"`.
+  - Updated `/home/warmdev/.config/niri/config.kdl` with `dev.tack.app` floating window-rule and `tack` capture/GUI/rofi keybinds.
 - **In Progress:** None.
-- **Next:** Optional `cargo install --path .` if user wants `tack` on `$PATH` + interactive GUI/rofi/capture check on desktop session.
+- **Next:** Optional interactive check on live desktop session (`Print`, `Super+Shift+G`, `Super+Shift+V`, `S` in GUI).
 
 ## Key Decisions
-- **Toolkit:** `gtk4` 0.11.5 (`v4_16`) against system GTK 4.24.2.
-- **Default Capture:** `grim` + `slurp` for `region`/`screen`, `niri msg action screenshot-window` for focused window on `niri`, optional `--backend niri`.
-- **`cliphist` stdin contract:** `cliphist decode`/`delete` require `<id>\t\n` on stdin (plain `<id>\n` fails `strconv.Atoi` in host `cliphist`).
+- **Default sound on this machine:** Kept `~/Music/notfication/screenshot.wav` in `~/.config/tack/config.toml` (discovered from `~/.config/swaync/scripts/screenshot.sh`), while code default remains `"builtin"` when unconfigured.
+- **Built-in sound synthesis:** Pure-Rust 44.1 kHz 16-bit mono PCM WAV generation cached atomically to `~/.cache/tack/sounds/` (zero extra audio crate dependencies).
+- **`niri` integration:** Preserved bradar's existing screenshot key combos, routed them to `tack capture ...`, and added `Super+Shift+G` (`tack gui`) and `Super+Shift+V` (`tack rofi`).
 
 ## Blockers
 - None.
 
 ## Checks
-- `cargo test` (`7d539d7`): 37 unit tests + 2 integration tests passed, 0 failed.
-- `cargo clippy --all-targets -- -D warnings` (`7d539d7`): passed with 0 warnings.
-- `cargo build --release` (`7d539d7`): succeeded.
-- Live non-destructive smoke tests (`target/release/tack` @ `7d539d7`):
-  - `tack list --limit 5 --format tsv`: passed.
-  - `tack list --source saved --limit 5 --format json`: passed.
-  - `tack list --limit 5 --format rofi`: passed, generated cached PNG thumbnails under `~/.cache/tack/thumbs/`.
-  - `tack list --limit 20 --format rofi`: cold 0.255s, warm 0.085s (20 lines); `tack cache status`: 20 thumbnails, 780 KiB.
-- **Unrun interactively:** Live `tack gui` window, `tack rofi` interactive menu, and `tack capture` (`slurp` / `niri` screenshot) were not invoked interactively in this headless turn.
+- `cargo test` (`f258e9a`): 46 lib unit tests + 3 integration tests passed, 0 failed.
+- `cargo clippy --all-targets -- -D warnings` (`f258e9a`): passed with 0 warnings.
+- `cargo install --path /home/warmdev/Workspace/tack` (`f258e9a`): installed `/home/warmdev/.cargo/bin/tack`.
+- `niri validate`: passed (`INFO niri: config is valid`) on `/home/warmdev/.config/niri/config.kdl`.
+- `tack sound status` & `tack sound list`: verified active `~/Music/notfication/screenshot.wav` and discovered presets/local audio files.
+- **Unrun interactively:** Live `tack gui` (`S` modal), `tack rofi`, `tack capture`, and actual speaker audio playback (`pw-play` / `play`) were not triggered interactively in this turn.
