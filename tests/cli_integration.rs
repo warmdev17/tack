@@ -138,6 +138,7 @@ fn sound_cli_commands_and_capture_help_work_in_isolated_xdg_env() {
     let cap_help_str = String::from_utf8_lossy(&cap_help.stdout);
     assert!(cap_help_str.contains("--sound"));
     assert!(cap_help_str.contains("--no-sound"));
+    assert!(cap_help_str.contains("--no-notify"));
 
     // Default sound status
     let status_out = Command::new(tack_bin())

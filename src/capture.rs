@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -20,6 +20,7 @@ pub enum ResolvedBackend {
 pub struct CaptureResult {
     pub saved_path: Option<PathBuf>,
     pub copied_to_clipboard: bool,
+    pub sent_native_notification: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -229,6 +230,7 @@ fn persist_and_copy(
     Ok(CaptureResult {
         saved_path,
         copied_to_clipboard: copy_to_clipboard,
+        sent_native_notification: false,
     })
 }
 
@@ -278,6 +280,7 @@ fn run_niri_action(
             saved_path
         },
         copied_to_clipboard: true,
+        sent_native_notification: true,
     }))
 }
 
@@ -287,6 +290,65 @@ pub fn effective_capture_sound(config: &Config, args: &CaptureArgs) -> SoundSpec
     } else {
         SoundSpec::parse(args.sound.as_deref().unwrap_or(&config.sound))
     }
+}
+
+pub fn build_notification_copy(mode: CaptureMode, res: &CaptureResult) -> (String, String) {
+    let mode_label = match mode {
+        CaptureMode::Region => "region",
+        CaptureMode::Screen => "screen",
+        CaptureMode::Window => "window",
+    };
+    let summary = format!("Screenshot: {mode_label}");
+    let filename = res
+        .saved_path
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str());
+
+    let body = match (res.copied_to_clipboard, filename) {
+        (true, Some(name)) => format!("Copied to clipboard and saved\n{name}"),
+        (true, None) => "Copied to clipboard".to_string(),
+        (false, Some(name)) => format!("Saved to {name}"),
+        (false, None) => "Screenshot captured".to_string(),
+    };
+    (summary, body)
+}
+
+pub fn write_notify_preview(png_bytes: &[u8], cache_root: &Path) -> Result<PathBuf> {
+    let thumbs_dir = cache_root.join("thumbs");
+    fs::create_dir_all(&thumbs_dir)?;
+    let target = thumbs_dir.join("notify-preview.png");
+    let tmp = thumbs_dir.join(format!(".notify-preview.{}.tmp", std::process::id()));
+    fs::write(&tmp, png_bytes)?;
+    fs::rename(&tmp, &target).with_context(|| {
+        let _ = fs::remove_file(&tmp);
+        format!("failed updating notify preview at {}", target.display())
+    })?;
+    Ok(target)
+}
+
+pub fn send_capture_notification(
+    mode: CaptureMode,
+    res: &CaptureResult,
+    png_bytes: Option<&[u8]>,
+    cache_root: &Path,
+) {
+    let (summary, body) = build_notification_copy(mode, res);
+    let icon_path = res
+        .saved_path
+        .clone()
+        .or_else(|| png_bytes.and_then(|bytes| write_notify_preview(bytes, cache_root).ok()));
+
+    let mut cmd = Command::new("notify-send");
+    cmd.args(["-a", "tack", "-t", "4000"]);
+    if let Some(ref icon) = icon_path {
+        cmd.arg("-i").arg(icon);
+    }
+    cmd.args([&summary, &body])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let _ = cmd.spawn();
 }
 
 pub fn run_capture(config: &Config, args: &CaptureArgs) -> Result<CaptureOutcome> {
@@ -305,6 +367,8 @@ pub fn run_capture(config: &Config, args: &CaptureArgs) -> Result<CaptureOutcome
     } else {
         None
     };
+
+    let mut captured_bytes: Option<Vec<u8>> = None;
 
     let outcome = match backend {
         ResolvedBackend::Niri => {
@@ -337,6 +401,7 @@ pub fn run_capture(config: &Config, args: &CaptureArgs) -> Result<CaptureOutcome
                 if let Some(geom) = run_slurp()? {
                     let bytes = run_grim_png(Some(&geom), None, include_pointer)?;
                     let res = persist_and_copy(&bytes, dest_path.as_deref(), should_copy)?;
+                    captured_bytes = Some(bytes);
                     CaptureOutcome::Captured(res)
                 } else {
                     CaptureOutcome::Cancelled
@@ -350,6 +415,7 @@ pub fn run_capture(config: &Config, args: &CaptureArgs) -> Result<CaptureOutcome
                 };
                 let bytes = run_grim_png(None, focused.as_deref(), include_pointer)?;
                 let res = persist_and_copy(&bytes, dest_path.as_deref(), should_copy)?;
+                captured_bytes = Some(bytes);
                 CaptureOutcome::Captured(res)
             }
             CaptureMode::Window => {
@@ -369,6 +435,7 @@ pub fn run_capture(config: &Config, args: &CaptureArgs) -> Result<CaptureOutcome
                     if let Some(geom) = geom {
                         let bytes = run_grim_png(Some(&geom), None, include_pointer)?;
                         let res = persist_and_copy(&bytes, dest_path.as_deref(), should_copy)?;
+                        captured_bytes = Some(bytes);
                         CaptureOutcome::Captured(res)
                     } else {
                         CaptureOutcome::Cancelled
@@ -378,9 +445,13 @@ pub fn run_capture(config: &Config, args: &CaptureArgs) -> Result<CaptureOutcome
         },
     };
 
-    if matches!(outcome, CaptureOutcome::Captured(_)) {
+    if let CaptureOutcome::Captured(ref res) = outcome {
+        let cache_root = Config::cache_root();
         let sound_spec = effective_capture_sound(config, args);
-        let _ = sound::play_sound_detached(&sound_spec, &Config::cache_root());
+        let _ = sound::play_sound_detached(&sound_spec, &cache_root);
+        if config.notify && !args.no_notify && !res.sent_native_notification {
+            send_capture_notification(args.mode, res, captured_bytes.as_deref(), &cache_root);
+        }
     }
 
     Ok(outcome)
@@ -457,6 +528,7 @@ mod tests {
             backend: None,
             sound: None,
             no_sound: false,
+            no_notify: false,
         };
         assert_eq!(effective_capture_sound(&cfg, &base_args), SoundSpec::BuiltinSoft);
 
@@ -470,5 +542,39 @@ mod tests {
             effective_capture_sound(&cfg, &overridden),
             SoundSpec::BuiltinShutter
         );
+    }
+
+    #[test]
+    fn notification_copy_and_preview_writer_handle_all_modes() {
+        let saved_and_copied = CaptureResult {
+            saved_path: Some(PathBuf::from("/tmp/Screenshot-1.png")),
+            copied_to_clipboard: true,
+            sent_native_notification: false,
+        };
+        let (sum, body) = build_notification_copy(CaptureMode::Region, &saved_and_copied);
+        assert_eq!(sum, "Screenshot: region");
+        assert_eq!(body, "Copied to clipboard and saved\nScreenshot-1.png");
+
+        let clip_only = CaptureResult {
+            saved_path: None,
+            copied_to_clipboard: true,
+            sent_native_notification: false,
+        };
+        let (sum2, body2) = build_notification_copy(CaptureMode::Screen, &clip_only);
+        assert_eq!(sum2, "Screenshot: screen");
+        assert_eq!(body2, "Copied to clipboard");
+
+        let save_only = CaptureResult {
+            saved_path: Some(PathBuf::from("/tmp/shot.png")),
+            copied_to_clipboard: false,
+            sent_native_notification: false,
+        };
+        let (sum3, body3) = build_notification_copy(CaptureMode::Window, &save_only);
+        assert_eq!(sum3, "Screenshot: window");
+        assert_eq!(body3, "Saved to shot.png");
+
+        let dir = tempfile::tempdir().unwrap();
+        let preview = write_notify_preview(b"\x89PNG\r\n\x1a\ntest", dir.path()).unwrap();
+        assert!(preview.is_file());
     }
 }

@@ -316,6 +316,7 @@ impl AppController {
                     backend: Some(BackendChoice::Auto),
                     sound: None,
                     no_sound: false,
+                    no_notify: false,
                 };
                 let res = capture::run_capture(&cfg, &args);
                 let _ = tx.send_blocking(res);

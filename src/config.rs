@@ -21,6 +21,7 @@ pub struct Config {
     pub copy_closes_gui: bool,
     pub delete_to_trash: bool,
     pub sound: String,
+    pub notify: bool,
 }
 
 impl Default for Config {
@@ -36,6 +37,7 @@ impl Default for Config {
             copy_closes_gui: false,
             delete_to_trash: true,
             sound: "builtin".to_string(),
+            notify: true,
         }
     }
 }
@@ -182,6 +184,7 @@ mod tests {
         assert_eq!(cfg.rofi_default_limit, 50);
         assert!(cfg.delete_to_trash);
         assert!(!cfg.copy_closes_gui);
+        assert!(cfg.notify);
         assert_eq!(cfg.filename_format, "Screenshot-%Y-%m-%d-%H-%M-%S.png");
     }
 

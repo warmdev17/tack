@@ -1,0 +1,21 @@
+[Desktop Entry]
+Type=Application
+Name=tack
+GenericName=Wayland Screenshot Manager
+Comment=Capture screenshots and browse saved & clipboard history with Vim mode
+Exec=/home/warmdev/.cargo/bin/tack gui
+TryExec=/home/warmdev/.cargo/bin/tack
+Icon=dev.tack.app
+Terminal=false
+Categories=Utility;
+Keywords=screenshot;capture;clipboard;gallery;wayland;rofi;
+StartupWMClass=dev.tack.app
+Actions=capture-region;rofi-picker;
+
+[Desktop Action capture-region]
+Name=Capture Region
+Exec=/home/warmdev/.cargo/bin/tack capture region
+
+[Desktop Action rofi-picker]
+Name=Rofi History Picker
+Exec=/home/warmdev/.cargo/bin/tack rofi

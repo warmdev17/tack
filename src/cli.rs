@@ -92,6 +92,9 @@ pub struct CaptureArgs {
     /// Disable capture sound for this shot
     #[arg(long, conflicts_with = "sound")]
     pub no_sound: bool,
+    /// Disable desktop notification for this shot
+    #[arg(long)]
+    pub no_notify: bool,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -274,6 +277,12 @@ mod tests {
         }
 
         assert!(Cli::try_parse_from(["tack", "capture", "--sound", "soft", "--no-sound"]).is_err());
+
+        let no_notify = Cli::try_parse_from(["tack", "capture", "--no-notify"]).unwrap();
+        match no_notify.command.unwrap() {
+            Command::Capture(args) => assert!(args.no_notify),
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 
     #[test]
