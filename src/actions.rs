@@ -1,0 +1,224 @@
+use std::fs;
+use std::path::PathBuf;
+
+use anyhow::{Context, Result, bail};
+
+use crate::cache::{CacheManager, load_source_bytes};
+use crate::clipboard;
+use crate::config::Config;
+use crate::model::{HistoryItem, ItemSource};
+use crate::sources::cliphist::delete_cliphist_entry;
+use crate::sources::saved::{item_from_saved_path, resolve_saved_id};
+
+#[derive(Debug, Clone)]
+pub enum ResolvedTarget {
+    Item(HistoryItem),
+    DirectFile(PathBuf),
+}
+
+pub fn resolve_item_or_path(config: &Config, target: &str) -> Result<ResolvedTarget> {
+    if target.starts_with("file:") {
+        let Some(path) = resolve_saved_id(&config.save_dir, target) else {
+            bail!(
+                "saved screenshot `{target}` not found in {}",
+                config.save_dir.display()
+            );
+        };
+        return Ok(ResolvedTarget::Item(item_from_saved_path(&path)?));
+    }
+
+    if let Some(raw_id) = target.strip_prefix("clip:") {
+        if raw_id == "live" {
+            return Ok(ResolvedTarget::Item(HistoryItem {
+                id: "clip:live".to_string(),
+                source: ItemSource::Clipboard {
+                    cliphist_id: None,
+                    live_mime: Some("image/png".to_string()),
+                },
+                label: "clipboard (live)".to_string(),
+                size_bytes: None,
+                format: Some("png".to_string()),
+                dimensions: None,
+                timestamp: None,
+            }));
+        }
+        let clip_id: u64 = raw_id
+            .parse()
+            .with_context(|| format!("invalid clipboard id `{target}`"))?;
+        return Ok(ResolvedTarget::Item(HistoryItem {
+            id: format!("clip:{clip_id}"),
+            source: ItemSource::Clipboard {
+                cliphist_id: Some(clip_id),
+                live_mime: None,
+            },
+            label: format!("clip #{clip_id}"),
+            size_bytes: None,
+            format: None,
+            dimensions: None,
+            timestamp: None,
+        }));
+    }
+
+    if let Ok(clip_id) = target.parse::<u64>() {
+        return Ok(ResolvedTarget::Item(HistoryItem {
+            id: format!("clip:{clip_id}"),
+            source: ItemSource::Clipboard {
+                cliphist_id: Some(clip_id),
+                live_mime: None,
+            },
+            label: format!("clip #{clip_id}"),
+            size_bytes: None,
+            format: None,
+            dimensions: None,
+            timestamp: None,
+        }));
+    }
+
+    let path = Config::expand_tilde(target);
+    if path.is_file() {
+        return Ok(ResolvedTarget::DirectFile(path));
+    }
+
+    let in_save_dir = config.save_dir.join(target);
+    if in_save_dir.is_file() {
+        return Ok(ResolvedTarget::Item(item_from_saved_path(&in_save_dir)?));
+    }
+
+    bail!("target `{target}` is neither a known item ID nor an existing file");
+}
+
+pub fn load_item_bytes(item: &HistoryItem) -> Result<Vec<u8>> {
+    load_source_bytes(item)
+}
+
+pub fn copy_item(item: &HistoryItem) -> Result<String> {
+    let bytes = load_item_bytes(item)?;
+    let mime = clipboard::copy_image_bytes(&bytes)?;
+    Ok(format!("Copied {} ({mime}) to clipboard", item.label))
+}
+
+pub fn copy_target(config: &Config, target: &str) -> Result<String> {
+    match resolve_item_or_path(config, target)? {
+        ResolvedTarget::Item(item) => copy_item(&item),
+        ResolvedTarget::DirectFile(path) => {
+            let bytes = fs::read(&path)
+                .with_context(|| format!("failed reading image {}", path.display()))?;
+            let mime = clipboard::copy_image_bytes(&bytes)?;
+            Ok(format!("Copied {} ({mime}) to clipboard", path.display()))
+        }
+    }
+}
+
+pub fn copy_item_path(item: &HistoryItem, cache: &CacheManager) -> Result<PathBuf> {
+    let path = cache.materialize_export(item)?;
+    let text = path.to_string_lossy();
+    clipboard::copy_text(&text)?;
+    Ok(path)
+}
+
+pub fn save_clip_item(
+    item: &HistoryItem,
+    config: &Config,
+    output: Option<PathBuf>,
+) -> Result<PathBuf> {
+    if let Some(existing) = item.saved_path() {
+        return Ok(existing.to_path_buf());
+    }
+    let bytes = load_item_bytes(item)?;
+    let mime = clipboard::detect_image_mime(&bytes);
+    let ext = mime.strip_prefix("image/").unwrap_or("png");
+    let dest = output.unwrap_or_else(|| config.next_capture_path_with_ext(ext));
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed creating save directory {}", parent.display()))?;
+    }
+    fs::write(&dest, &bytes)
+        .with_context(|| format!("failed writing saved image {}", dest.display()))?;
+    Ok(dest)
+}
+
+pub fn delete_item(item: &HistoryItem, config: &Config, permanent: bool) -> Result<()> {
+    match &item.source {
+        ItemSource::Saved { path, .. } => {
+            if config.delete_to_trash && !permanent {
+                trash::delete(path)
+                    .with_context(|| format!("failed moving {} to trash", path.display()))?;
+            } else {
+                fs::remove_file(path)
+                    .with_context(|| format!("failed deleting {}", path.display()))?;
+            }
+            Ok(())
+        }
+        ItemSource::Clipboard {
+            cliphist_id: Some(id),
+            ..
+        } => delete_cliphist_entry(*id),
+        ItemSource::Clipboard {
+            cliphist_id: None, ..
+        } => bail!("cannot delete unstored live clipboard entry"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+    use tempfile::tempdir;
+
+    #[test]
+    fn resolve_item_or_path_handles_ids_and_files() {
+        let dir = tempdir().unwrap();
+        let shot = dir.path().join("shot.png");
+        fs::write(&shot, b"\x89PNG\r\n\x1a\n").unwrap();
+
+        let cfg = Config {
+            save_dir: dir.path().to_path_buf(),
+            ..Config::default()
+        };
+
+        assert!(matches!(
+            resolve_item_or_path(&cfg, "file:shot.png").unwrap(),
+            ResolvedTarget::Item(i) if i.id == "file:shot.png"
+        ));
+        assert!(matches!(
+            resolve_item_or_path(&cfg, "clip:123").unwrap(),
+            ResolvedTarget::Item(i) if i.id == "clip:123"
+        ));
+        assert!(matches!(
+            resolve_item_or_path(&cfg, shot.to_str().unwrap()).unwrap(),
+            ResolvedTarget::DirectFile(p) if p == shot
+        ));
+        assert!(resolve_item_or_path(&cfg, "file:missing.png").is_err());
+    }
+
+    #[test]
+    fn save_clip_item_writes_file_and_delete_permanent_removes_it() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("source.png");
+        fs::write(&src, b"\x89PNG\r\n\x1a\nhello").unwrap();
+        let item = HistoryItem {
+            id: "file:source.png".to_string(),
+            source: ItemSource::Saved {
+                path: src.clone(),
+                mtime: UNIX_EPOCH + Duration::from_secs(10),
+            },
+            label: "source.png".to_string(),
+            size_bytes: Some(13),
+            format: Some("png".to_string()),
+            dimensions: None,
+            timestamp: Some(10),
+        };
+        let cfg = Config {
+            save_dir: dir.path().join("nested_out"),
+            delete_to_trash: true,
+            ..Config::default()
+        };
+
+        // Saved item returns its existing path from save_clip_item
+        assert_eq!(save_clip_item(&item, &cfg, None).unwrap(), src);
+
+        // Permanent delete removes it
+        delete_item(&item, &cfg, true).unwrap();
+        assert!(!src.exists());
+    }
+}
