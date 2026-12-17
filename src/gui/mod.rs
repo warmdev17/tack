@@ -212,6 +212,10 @@ impl AppController {
         };
         match actions::copy_item_path(&item, &self.cache) {
             Ok(path) => {
+                if self.config.borrow().copy_closes_gui {
+                    self.window.close();
+                    return;
+                }
                 self.status_line
                     .show_toast(&format!("Copied path: {}", path.display()), ToastKind::Ok);
             }

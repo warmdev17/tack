@@ -1,7 +1,7 @@
 # PROJECT_STATE — `tack`
 
-- **Updated:** 2026-12-18T00:05:45+07:00
-- **Branch / Commit:** `main` (instant crisp button/tab state switches & slot-reuse lazy pagination in `src/gui/theme.rs` and `src/gui/gallery.rs`)
+- **Updated:** 2026-12-18T01:30:35+07:00
+- **Branch / Commit:** `main` (`copy_closes_gui = true` by default; both image copy `y` and path copy `Y` close GUI)
 - **Objective:** Native-Rust Wayland screenshot capture CLI, GTK4 Catppuccin Mocha + JetBrains Mono + Vim-mode visual history gallery/viewer, `rofi` thumbnail picker, built-in/custom capture sound, desktop notifications, and XDG application shortcut.
 
 ## Status
@@ -17,6 +17,7 @@
     - Moved source scanning (`scan_saved_dir` + `load_clipboard_items` in parallel) and PNG thumbnail decoding (`ThumbRgba` -> `gdk::MemoryTexture` with anchor priority) completely off the GTK main thread.
     - Replaced two-stage full-list `GridView` splicing with index-slot reuse (`"0".."N-1"`) and lazy scroll/Vim pagination (`INITIAL_PAGE = 40`, `PAGE_STEP = 40`), eliminating the ~400–500 ms widget teardown/rebuild freeze on tab switches (`1`/`2`/`3`) and search typing.
   - Updated `src/gui/theme.rs` for borderless (`border: none; outline: none`) solid Catppuccin Mocha filled controls (`button.mocha-btn*`, `button.source-tab`, `entry.search-input`, `.badge-saved`, `.badge-clip`, `.sound-active-pill`, `.thumb-card`) at `STYLE_PROVIDER_PRIORITY_USER + 1`, with `transition: none; animation: none;` on buttons/tabs/cards so state switches (`1`/`2`/`3`, `Save [s]`) never get stuck mid-fade in dull grey, plus a crisp `box-shadow: inset 0 0 0 1px #89b4fa` focus ring on search input.
+  - Enabled `copy_closes_gui = true` by default in `src/config.rs` & `~/.config/tack/config.toml`, and updated `yank_selected_path` in `src/gui/mod.rs` to respect `copy_closes_gui` just like `yank_selected_image`.
   - Updated `~/.cargo/bin/tack` via `cargo install --path .` and pushed to `https://github.com/warmdev17/tack`.
 - **In Progress:** None.
 - **Next:** Optional interactive desktop check.

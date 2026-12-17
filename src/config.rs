@@ -34,7 +34,7 @@ impl Default for Config {
             thumb_size: 320,
             cache_max_mb: 200,
             rofi_default_limit: 50,
-            copy_closes_gui: false,
+            copy_closes_gui: true,
             delete_to_trash: true,
             sound: "builtin".to_string(),
             notify: true,
@@ -183,7 +183,7 @@ mod tests {
         assert_eq!(cfg.cache_max_mb, 200);
         assert_eq!(cfg.rofi_default_limit, 50);
         assert!(cfg.delete_to_trash);
-        assert!(!cfg.copy_closes_gui);
+        assert!(cfg.copy_closes_gui);
         assert!(cfg.notify);
         assert_eq!(cfg.filename_format, "Screenshot-%Y-%m-%d-%H-%M-%S.png");
     }
@@ -197,14 +197,14 @@ mod tests {
             r#"
 save_dir = "~/Pictures/CustomShots"
 rofi_default_limit = 25
-copy_closes_gui = true
+copy_closes_gui = false
 "#,
         )
         .unwrap();
 
         let cfg = Config::load_from_path(&cfg_path).unwrap();
         assert_eq!(cfg.rofi_default_limit, 25);
-        assert!(cfg.copy_closes_gui);
+        assert!(!cfg.copy_closes_gui);
         assert_eq!(cfg.thumb_size, 320);
         assert_eq!(cfg.all_recent_clip_count, 15);
         assert!(cfg.save_dir.ends_with("Pictures/CustomShots"));
