@@ -28,6 +28,12 @@ pub struct TopBar {
     pub refresh_btn: gtk::Button,
 }
 
+impl Default for TopBar {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl TopBar {
     pub fn new() -> Self {
         let root = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -113,6 +119,12 @@ pub struct ActionBar {
     pub save_btn: gtk::Button,
     pub preview_btn: gtk::Button,
     pub delete_btn: gtk::Button,
+}
+
+impl Default for ActionBar {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ActionBar {
@@ -213,6 +225,12 @@ pub struct StatusLine {
     toast_label: gtk::Label,
     right_label: gtk::Label,
     toast_seq: Rc<Cell<u64>>,
+}
+
+impl Default for StatusLine {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl StatusLine {

@@ -201,18 +201,18 @@ impl CacheManager {
         }
 
         // Oldest modified first
-        all_files.sort_by_key(|(_, _, mtime)| *mtime);
+        all_files.sort_by_key(|entry| entry.mtime);
 
         let mut removed_files = 0;
         let mut freed_bytes = 0;
-        for (path, len, _) in all_files {
+        for entry in all_files {
             if total_bytes <= self.max_bytes {
                 break;
             }
-            if fs::remove_file(&path).is_ok() {
-                total_bytes = total_bytes.saturating_sub(len);
+            if fs::remove_file(&entry.path).is_ok() {
+                total_bytes = total_bytes.saturating_sub(entry.len);
                 removed_files += 1;
-                freed_bytes += len;
+                freed_bytes += entry.len;
             }
         }
 
@@ -227,10 +227,10 @@ impl CacheManager {
         let mut freed_bytes = 0;
         for dir in [self.thumbs_dir(), self.exports_dir()] {
             let (files, _) = dir_entries_stats(&dir)?;
-            for (path, len, _) in files {
-                if fs::remove_file(&path).is_ok() {
+            for entry in files {
+                if fs::remove_file(&entry.path).is_ok() {
                     removed_files += 1;
-                    freed_bytes += len;
+                    freed_bytes += entry.len;
                 }
             }
         }
@@ -278,7 +278,13 @@ fn write_atomic(target: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn dir_entries_stats(dir: &Path) -> Result<(Vec<(PathBuf, u64, SystemTime)>, u64)> {
+struct DirFileEntry {
+    path: PathBuf,
+    len: u64,
+    mtime: SystemTime,
+}
+
+fn dir_entries_stats(dir: &Path) -> Result<(Vec<DirFileEntry>, u64)> {
     if !dir.exists() {
         return Ok((Vec::new(), 0));
     }
@@ -302,7 +308,7 @@ fn dir_entries_stats(dir: &Path) -> Result<(Vec<(PathBuf, u64, SystemTime)>, u64
         let len = meta.len();
         let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
         total += len;
-        entries.push((path, len, mtime));
+        entries.push(DirFileEntry { path, len, mtime });
     }
     Ok((entries, total))
 }

@@ -30,6 +30,12 @@ pub struct PreviewView {
     zoom_mode: Rc<Cell<ZoomMode>>,
 }
 
+impl Default for PreviewView {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PreviewView {
     pub fn new() -> Self {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);

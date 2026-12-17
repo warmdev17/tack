@@ -54,7 +54,7 @@ pub fn ensure_thumbs_parallel(items: &[HistoryItem], cache: &CacheManager) -> Ve
     let results: Arc<Mutex<Vec<Option<PathBuf>>>> =
         Arc::new(Mutex::new(vec![None; items.len()]));
     let next_idx = Arc::new(Mutex::new(0usize));
-    let worker_count = items.len().min(4).max(1);
+    let worker_count = items.len().clamp(1, 4);
 
     std::thread::scope(|scope| {
         for _ in 0..worker_count {

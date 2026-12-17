@@ -319,6 +319,10 @@ impl GalleryView {
         self.items.borrow().len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.items.borrow().is_empty()
+    }
+
     pub fn selected_index(&self) -> usize {
         let pos = self.selection.selected();
         if pos == gtk::INVALID_LIST_POSITION {
