@@ -22,6 +22,7 @@ pub struct Config {
     pub delete_to_trash: bool,
     pub sound: String,
     pub notify: bool,
+    pub freeze_region: bool,
 }
 
 impl Default for Config {
@@ -38,6 +39,7 @@ impl Default for Config {
             delete_to_trash: true,
             sound: "builtin".to_string(),
             notify: true,
+            freeze_region: true,
         }
     }
 }
@@ -185,6 +187,7 @@ mod tests {
         assert!(cfg.delete_to_trash);
         assert!(cfg.copy_closes_gui);
         assert!(cfg.notify);
+        assert!(cfg.freeze_region);
         assert_eq!(cfg.filename_format, "Screenshot-%Y-%m-%d-%H-%M-%S.png");
     }
 

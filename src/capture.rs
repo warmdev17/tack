@@ -398,7 +398,37 @@ pub fn run_capture(config: &Config, args: &CaptureArgs) -> Result<CaptureOutcome
         }
         ResolvedBackend::Grim => match args.mode {
             CaptureMode::Region => {
-                if let Some(geom) = run_slurp()? {
+                if config.freeze_region && !args.no_freeze {
+                    match crate::freeze::FreezeSession::start(include_pointer) {
+                        Ok(session) => {
+                            if let Some(geom) = run_slurp()? {
+                                let rect = crate::freeze::parse_slurp_geometry(&geom)?;
+                                let bytes = session.crop_to_png_and_unfreeze(rect)?;
+                                let res =
+                                    persist_and_copy(&bytes, dest_path.as_deref(), should_copy)?;
+                                captured_bytes = Some(bytes);
+                                CaptureOutcome::Captured(res)
+                            } else {
+                                session.unfreeze();
+                                CaptureOutcome::Cancelled
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!(
+                                "tack: screen freeze unavailable ({err:#}), falling back to live region capture"
+                            );
+                            if let Some(geom) = run_slurp()? {
+                                let bytes = run_grim_png(Some(&geom), None, include_pointer)?;
+                                let res =
+                                    persist_and_copy(&bytes, dest_path.as_deref(), should_copy)?;
+                                captured_bytes = Some(bytes);
+                                CaptureOutcome::Captured(res)
+                            } else {
+                                CaptureOutcome::Cancelled
+                            }
+                        }
+                    }
+                } else if let Some(geom) = run_slurp()? {
                     let bytes = run_grim_png(Some(&geom), None, include_pointer)?;
                     let res = persist_and_copy(&bytes, dest_path.as_deref(), should_copy)?;
                     captured_bytes = Some(bytes);
@@ -529,6 +559,7 @@ mod tests {
             sound: None,
             no_sound: false,
             no_notify: false,
+            no_freeze: false,
         };
         assert_eq!(effective_capture_sound(&cfg, &base_args), SoundSpec::BuiltinSoft);
 

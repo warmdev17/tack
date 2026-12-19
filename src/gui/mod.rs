@@ -367,6 +367,7 @@ impl AppController {
                     sound: None,
                     no_sound: false,
                     no_notify: false,
+                    no_freeze: false,
                 };
                 let res = capture::run_capture(&cfg, &args);
                 let _ = tx.send_blocking(res);

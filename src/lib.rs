@@ -4,6 +4,7 @@ pub mod capture;
 pub mod cli;
 pub mod clipboard;
 pub mod config;
+pub mod freeze;
 pub mod gui;
 pub mod model;
 pub mod rofi;

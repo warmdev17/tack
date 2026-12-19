@@ -95,6 +95,9 @@ pub struct CaptureArgs {
     /// Disable desktop notification for this shot
     #[arg(long)]
     pub no_notify: bool,
+    /// Do not freeze the screen during region selection
+    #[arg(long)]
+    pub no_freeze: bool,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -296,6 +299,22 @@ mod tests {
             vec!["tack", "sound", "off"],
         ] {
             assert!(Cli::try_parse_from(argv).is_ok());
+        }
+    }
+
+    #[test]
+    fn capture_no_freeze_flag_defaults_false_and_parses() {
+        let default_cli = Cli::try_parse_from(["tack", "capture", "region"]).unwrap();
+        match default_cli.command.unwrap() {
+            Command::Capture(args) => assert!(!args.no_freeze),
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let no_freeze_cli =
+            Cli::try_parse_from(["tack", "capture", "region", "--no-freeze"]).unwrap();
+        match no_freeze_cli.command.unwrap() {
+            Command::Capture(args) => assert!(args.no_freeze),
+            other => panic!("unexpected command: {other:?}"),
         }
     }
 }
