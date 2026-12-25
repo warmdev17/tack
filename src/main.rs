@@ -43,7 +43,7 @@ fn run() -> Result<ExitCode> {
 
     match cli.command.unwrap_or_else(|| Command::Gui(GuiArgs::default())) {
         Command::Gui(args) => {
-            gui::run_gui(config, args.source, args.select)?;
+            gui::run_gui(config, args.source, args.select, args.window)?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Capture(args) => match capture::run_capture(&config, &args)? {
@@ -58,7 +58,7 @@ fn run() -> Result<ExitCode> {
                             .and_then(|n| n.to_str())
                             .map(|n| format!("file:{n}"))
                     });
-                    gui::run_gui(config, SourceFilter::All, select_id)?;
+                    gui::run_gui(config, SourceFilter::All, select_id, false)?;
                 }
                 Ok(ExitCode::SUCCESS)
             }
@@ -146,7 +146,7 @@ fn run() -> Result<ExitCode> {
                     println!("{}", path.display());
                 }
                 RofiAction::Gui => {
-                    gui::run_gui(config, args.source, Some(item.id.clone()))?;
+                    gui::run_gui(config, args.source, Some(item.id.clone()), false)?;
                 }
             }
             Ok(ExitCode::SUCCESS)

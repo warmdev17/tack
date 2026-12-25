@@ -20,6 +20,16 @@ window,
     color: #cdd6f4;
 }
 
+window.tack-layer-window {
+    background-color: transparent;
+}
+
+.tack-shell {
+    background-color: #1e1e2e;
+    border-radius: 12px;
+    border: 1px solid #45475a;
+}
+
 .topbar {
     background-color: #181825;
     border-bottom: 1px solid #313244;

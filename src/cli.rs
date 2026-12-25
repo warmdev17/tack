@@ -58,6 +58,9 @@ pub struct GuiArgs {
     /// Pre-select an item ID (or file path) when opening
     #[arg(long)]
     pub select: Option<String>,
+    /// Open as a regular managed window instead of a pinned layer-shell overlay
+    #[arg(long)]
+    pub window: bool,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -314,6 +317,21 @@ mod tests {
             Cli::try_parse_from(["tack", "capture", "region", "--no-freeze"]).unwrap();
         match no_freeze_cli.command.unwrap() {
             Command::Capture(args) => assert!(args.no_freeze),
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn gui_window_flag_defaults_false_and_parses() {
+        let default_cli = Cli::try_parse_from(["tack", "gui"]).unwrap();
+        match default_cli.command.unwrap() {
+            Command::Gui(args) => assert!(!args.window),
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let window_cli = Cli::try_parse_from(["tack", "gui", "--window"]).unwrap();
+        match window_cli.command.unwrap() {
+            Command::Gui(args) => assert!(args.window),
             other => panic!("unexpected command: {other:?}"),
         }
     }

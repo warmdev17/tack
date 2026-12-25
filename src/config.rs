@@ -23,6 +23,7 @@ pub struct Config {
     pub sound: String,
     pub notify: bool,
     pub freeze_region: bool,
+    pub overlay_mode: bool,
 }
 
 impl Default for Config {
@@ -40,6 +41,7 @@ impl Default for Config {
             sound: "builtin".to_string(),
             notify: true,
             freeze_region: true,
+            overlay_mode: true,
         }
     }
 }
@@ -188,6 +190,7 @@ mod tests {
         assert!(cfg.copy_closes_gui);
         assert!(cfg.notify);
         assert!(cfg.freeze_region);
+        assert!(cfg.overlay_mode);
         assert_eq!(cfg.filename_format, "Screenshot-%Y-%m-%d-%H-%M-%S.png");
     }
 

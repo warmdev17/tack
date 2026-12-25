@@ -1,4 +1,5 @@
 pub mod gallery;
+pub mod layer_shell;
 pub mod preview;
 pub mod theme;
 pub mod widgets;
@@ -523,8 +524,22 @@ impl AppController {
         }
         let dialog = builder.build();
 
+        let is_layer = layer_shell::is_layer_window(&self.window);
+        if is_layer {
+            self.window.set_visible(false);
+        }
+        let parent = if is_layer {
+            gtk::ApplicationWindow::NONE
+        } else {
+            Some(&self.window)
+        };
+
         let this = Rc::clone(self);
-        dialog.open(Some(&self.window), gio::Cancellable::NONE, move |res| {
+        dialog.open(parent, gio::Cancellable::NONE, move |res| {
+            if is_layer {
+                this.window.set_visible(true);
+                this.window.present();
+            }
             let Ok(file) = res else {
                 return;
             };
@@ -588,6 +603,7 @@ pub fn run_gui(
     config: Config,
     initial_source: SourceFilter,
     initial_select: Option<String>,
+    force_window: bool,
 ) -> Result<()> {
     // Set Wayland app_id via prgname instead of GtkApplication::application_id to avoid
     // ~660ms D-Bus registration delay while keeping `app_id == "dev.tack.app"` in niri.
@@ -598,12 +614,14 @@ pub fn run_gui(
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
 
-    let config_cell = RefCell::new(Some((config, initial_source, initial_select)));
+    let config_cell = RefCell::new(Some((config, initial_source, initial_select, force_window)));
     app.connect_activate(move |app| {
-        let Some((config, initial_source, initial_select)) = config_cell.borrow_mut().take() else {
+        let Some((config, initial_source, initial_select, force_window)) =
+            config_cell.borrow_mut().take()
+        else {
             return;
         };
-        build_window(app, config, initial_source, initial_select);
+        build_window(app, config, initial_source, initial_select, force_window);
     });
 
     // Pass empty argv so GTK does not try to parse clap's CLI flags
@@ -616,6 +634,7 @@ fn build_window(
     config: Config,
     initial_source: SourceFilter,
     initial_select: Option<String>,
+    force_window: bool,
 ) {
     theme::install_css();
 
@@ -630,6 +649,13 @@ fn build_window(
         .default_height(760)
         .build();
     window.add_css_class("tack-root");
+
+    let is_overlay =
+        config.overlay_mode && !force_window && layer_shell::init_overlay(&window, "tack");
+    if is_overlay {
+        window.set_decorated(false);
+        window.add_css_class("tack-layer-window");
+    }
 
     let top_bar = TopBar::new();
     top_bar.set_sound_label(&config.sound);
@@ -680,6 +706,10 @@ fn build_window(
     overlay.add_overlay(&sound_overlay.root);
 
     let main_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    if is_overlay {
+        main_box.add_css_class("tack-shell");
+        main_box.set_overflow(gtk::Overflow::Hidden);
+    }
     main_box.append(&overlay);
     main_box.append(&status_line.root);
     window.set_child(Some(&main_box));
