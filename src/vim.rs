@@ -54,6 +54,7 @@ pub struct GridContext {
     pub columns: usize,
     pub page_rows: usize,
     pub has_active_filter: bool,
+    pub has_marks: bool,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -62,6 +63,13 @@ pub enum VimAction {
     Select(usize),
     YankImage,
     YankPath,
+    OcrSelected,
+    PinSelected,
+    EditExternal,
+    ToggleFavorite,
+    ToggleMark,
+    ToggleMarkAndNext,
+    ClearMarks,
     OpenPreview,
     ClosePreview,
     PreviewStep(i32),
@@ -290,6 +298,50 @@ impl VimState {
             LogicalKey::Char('1') => VimAction::SwitchSource(SourceFilter::All),
             LogicalKey::Char('2') => VimAction::SwitchSource(SourceFilter::Saved),
             LogicalKey::Char('3') => VimAction::SwitchSource(SourceFilter::Clipboard),
+            LogicalKey::Char('4') => VimAction::SwitchSource(SourceFilter::Favorites),
+            LogicalKey::Char('o') => {
+                if ctx.count > 0 {
+                    VimAction::OcrSelected
+                } else {
+                    VimAction::None
+                }
+            }
+            LogicalKey::Char('p') => {
+                if ctx.count > 0 {
+                    VimAction::PinSelected
+                } else {
+                    VimAction::None
+                }
+            }
+            LogicalKey::Char('e') => {
+                if ctx.count > 0 {
+                    VimAction::EditExternal
+                } else {
+                    VimAction::None
+                }
+            }
+            LogicalKey::Char('*') | LogicalKey::Char('f') => {
+                if ctx.count > 0 {
+                    VimAction::ToggleFavorite
+                } else {
+                    VimAction::None
+                }
+            }
+            LogicalKey::Char('m') => {
+                if ctx.count > 0 {
+                    VimAction::ToggleMark
+                } else {
+                    VimAction::None
+                }
+            }
+            LogicalKey::Char('v') => {
+                if ctx.count > 0 {
+                    VimAction::ToggleMarkAndNext
+                } else {
+                    VimAction::None
+                }
+            }
+            LogicalKey::Char('M') => VimAction::ClearMarks,
             LogicalKey::Tab => {
                 if input.shift {
                     VimAction::CycleSource(-1)
@@ -327,7 +379,9 @@ impl VimState {
                 VimAction::ToggleHelp
             }
             LogicalKey::Escape => {
-                if ctx.has_active_filter {
+                if ctx.has_marks {
+                    VimAction::ClearMarks
+                } else if ctx.has_active_filter {
                     VimAction::ClearFilter
                 } else {
                     VimAction::Quit
@@ -355,6 +409,10 @@ impl VimState {
             LogicalKey::Char('f') => VimAction::ZoomFit,
             LogicalKey::Char('y') => VimAction::YankImage,
             LogicalKey::Char('Y') => VimAction::YankPath,
+            LogicalKey::Char('o') => VimAction::OcrSelected,
+            LogicalKey::Char('p') => VimAction::PinSelected,
+            LogicalKey::Char('e') => VimAction::EditExternal,
+            LogicalKey::Char('*') => VimAction::ToggleFavorite,
             LogicalKey::Char('s') => VimAction::SaveSelected,
             LogicalKey::Char('S') => {
                 self.pre_sound_mode = VimMode::Preview;
@@ -416,6 +474,7 @@ mod tests {
             columns: 4,
             page_rows: 4,
             has_active_filter: false,
+            has_marks: false,
         }
     }
 
@@ -449,6 +508,13 @@ mod tests {
     #[test]
     fn esc_clears_active_filter_before_quitting() {
         let mut fsm = VimState::new();
+        let mut marked_and_filtered = ctx(0);
+        marked_and_filtered.has_marks = true;
+        marked_and_filtered.has_active_filter = true;
+        assert_eq!(
+            fsm.handle_key(key(LogicalKey::Escape), marked_and_filtered),
+            VimAction::ClearMarks
+        );
         let mut filtered = ctx(0);
         filtered.has_active_filter = true;
         assert_eq!(
@@ -459,6 +525,36 @@ mod tests {
             fsm.handle_key(key(LogicalKey::Escape), ctx(0)),
             VimAction::Quit
         );
+    }
+
+    #[test]
+    fn new_upgrade_bindings_work_in_normal_and_preview() {
+        let mut fsm = VimState::new();
+        assert_eq!(
+            fsm.handle_key(ch('4'), ctx(0)),
+            VimAction::SwitchSource(SourceFilter::Favorites)
+        );
+        assert_eq!(fsm.handle_key(ch('o'), ctx(0)), VimAction::OcrSelected);
+        assert_eq!(fsm.handle_key(ch('p'), ctx(0)), VimAction::PinSelected);
+        assert_eq!(fsm.handle_key(ch('e'), ctx(0)), VimAction::EditExternal);
+        assert_eq!(fsm.handle_key(ch('*'), ctx(0)), VimAction::ToggleFavorite);
+        assert_eq!(fsm.handle_key(ch('f'), ctx(0)), VimAction::ToggleFavorite);
+        assert_eq!(fsm.handle_key(ch('m'), ctx(0)), VimAction::ToggleMark);
+        assert_eq!(
+            fsm.handle_key(ch('v'), ctx(0)),
+            VimAction::ToggleMarkAndNext
+        );
+        assert_eq!(fsm.handle_key(ch('M'), ctx(0)), VimAction::ClearMarks);
+
+        assert_eq!(
+            fsm.handle_key(key(LogicalKey::Enter), ctx(0)),
+            VimAction::OpenPreview
+        );
+        assert_eq!(fsm.handle_key(ch('o'), ctx(0)), VimAction::OcrSelected);
+        assert_eq!(fsm.handle_key(ch('p'), ctx(0)), VimAction::PinSelected);
+        assert_eq!(fsm.handle_key(ch('e'), ctx(0)), VimAction::EditExternal);
+        assert_eq!(fsm.handle_key(ch('*'), ctx(0)), VimAction::ToggleFavorite);
+        assert_eq!(fsm.handle_key(ch('f'), ctx(0)), VimAction::ZoomFit);
     }
 
     #[test]

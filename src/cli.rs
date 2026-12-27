@@ -49,6 +49,18 @@ pub enum Command {
     Cache(CacheArgs),
     /// Configure, list, pick, or test the capture sound
     Sound(SoundArgs),
+    /// Run or control the instant-toggle background daemon
+    Daemon(DaemonArgs),
+    /// Extract text from an image (id or file path) using tesseract OCR
+    Ocr(OcrArgs),
+    /// Pin an image (id or file path) as a floating overlay across all workspaces
+    Pin {
+        /// Item ID (e.g. file:..., clip:123) or image file path
+        target: String,
+    },
+    /// Internal detached helper to dispatch clickable desktop notifications
+    #[command(hide = true)]
+    NotifyDispatch(NotifyDispatchArgs),
 }
 
 #[derive(Args, Debug, Clone, Default)]
@@ -101,6 +113,9 @@ pub struct CaptureArgs {
     /// Do not freeze the screen during region selection
     #[arg(long)]
     pub no_freeze: bool,
+    /// Wait N seconds before capturing/freezing
+    #[arg(long, default_value_t = 0)]
+    pub delay: u64,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -157,6 +172,54 @@ pub enum SoundAction {
     Off,
 }
 
+#[derive(Args, Debug, Clone)]
+pub struct DaemonArgs {
+    #[command(subcommand)]
+    pub action: Option<DaemonAction>,
+}
+
+#[derive(Subcommand, Debug, Clone, Eq, PartialEq)]
+pub enum DaemonAction {
+    /// Run the daemon process (default)
+    Run,
+    /// Toggle the pinned gallery overlay (show if hidden, hide if visible)
+    Toggle,
+    /// Show the pinned gallery overlay
+    Show,
+    /// Hide the pinned gallery overlay
+    Hide,
+    /// Stop the running daemon
+    Quit,
+    /// Check if the daemon is running
+    Status,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct OcrArgs {
+    /// Item ID (e.g. file:..., clip:123) or image file path
+    pub target: String,
+    /// Tesseract language override (e.g. eng, vie, eng+vie)
+    #[arg(long)]
+    pub lang: Option<String>,
+    /// Print extracted text only without copying to the clipboard
+    #[arg(long)]
+    pub no_copy: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct NotifyDispatchArgs {
+    #[arg(long)]
+    pub summary: String,
+    #[arg(long)]
+    pub body: String,
+    #[arg(long)]
+    pub icon: Option<PathBuf>,
+    #[arg(long)]
+    pub target: Option<String>,
+    #[arg(long)]
+    pub ocr_text: Option<String>,
+}
+
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum SourceFilter {
@@ -164,6 +227,7 @@ pub enum SourceFilter {
     All,
     Saved,
     Clipboard,
+    Favorites,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum, Serialize, Deserialize, Default)]
@@ -173,6 +237,8 @@ pub enum CaptureMode {
     Region,
     Window,
     Screen,
+    Ocr,
+    Pin,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum, Serialize, Deserialize, Default)]
@@ -332,6 +398,57 @@ mod tests {
         let window_cli = Cli::try_parse_from(["tack", "gui", "--window"]).unwrap();
         match window_cli.command.unwrap() {
             Command::Gui(args) => assert!(args.window),
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn daemon_ocr_pin_delay_and_favorites_parse() {
+        for argv in [
+            vec!["tack", "daemon"],
+            vec!["tack", "daemon", "run"],
+            vec!["tack", "daemon", "toggle"],
+            vec!["tack", "daemon", "show"],
+            vec!["tack", "daemon", "hide"],
+            vec!["tack", "daemon", "quit"],
+            vec!["tack", "daemon", "status"],
+        ] {
+            assert!(Cli::try_parse_from(argv).is_ok());
+        }
+
+        let ocr = Cli::try_parse_from(["tack", "ocr", "file:a.png", "--lang", "eng", "--no-copy"])
+            .unwrap();
+        match ocr.command.unwrap() {
+            Command::Ocr(args) => {
+                assert_eq!(args.target, "file:a.png");
+                assert_eq!(args.lang.as_deref(), Some("eng"));
+                assert!(args.no_copy);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let pin = Cli::try_parse_from(["tack", "pin", "/tmp/x.png"]).unwrap();
+        assert!(matches!(pin.command.unwrap(), Command::Pin { target } if target == "/tmp/x.png"));
+
+        let cap_ocr =
+            Cli::try_parse_from(["tack", "capture", "ocr", "--delay", "3"]).unwrap();
+        match cap_ocr.command.unwrap() {
+            Command::Capture(args) => {
+                assert_eq!(args.mode, CaptureMode::Ocr);
+                assert_eq!(args.delay, 3);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let cap_pin = Cli::try_parse_from(["tack", "capture", "pin"]).unwrap();
+        match cap_pin.command.unwrap() {
+            Command::Capture(args) => assert_eq!(args.mode, CaptureMode::Pin),
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let fav = Cli::try_parse_from(["tack", "gui", "--source", "favorites"]).unwrap();
+        match fav.command.unwrap() {
+            Command::Gui(args) => assert_eq!(args.source, SourceFilter::Favorites),
             other => panic!("unexpected command: {other:?}"),
         }
     }

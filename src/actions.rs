@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
@@ -40,6 +41,7 @@ pub fn resolve_item_or_path(config: &Config, target: &str) -> Result<ResolvedTar
                 format: Some("png".to_string()),
                 dimensions: None,
                 timestamp: None,
+                also_in_clipboard: None,
             }));
         }
         let clip_id: u64 = raw_id
@@ -56,6 +58,7 @@ pub fn resolve_item_or_path(config: &Config, target: &str) -> Result<ResolvedTar
             format: None,
             dimensions: None,
             timestamp: None,
+            also_in_clipboard: None,
         }));
     }
 
@@ -71,6 +74,7 @@ pub fn resolve_item_or_path(config: &Config, target: &str) -> Result<ResolvedTar
             format: None,
             dimensions: None,
             timestamp: None,
+            also_in_clipboard: None,
         }));
     }
 
@@ -114,6 +118,65 @@ pub fn copy_item_path(item: &HistoryItem, cache: &CacheManager) -> Result<PathBu
     let text = path.to_string_lossy();
     clipboard::copy_text(&text)?;
     Ok(path)
+}
+
+pub fn copy_multiple_paths(items: &[HistoryItem], cache: &CacheManager) -> Result<usize> {
+    let mut paths = Vec::with_capacity(items.len());
+    for item in items {
+        let p = cache.materialize_export(item)?;
+        paths.push(p.to_string_lossy().into_owned());
+    }
+    if paths.is_empty() {
+        return Ok(0);
+    }
+    clipboard::copy_text(&paths.join("\n"))?;
+    Ok(paths.len())
+}
+
+pub fn ocr_item(item: &HistoryItem, lang: &str, copy: bool) -> Result<String> {
+    let bytes = load_item_bytes(item)?;
+    let text = crate::ocr::ocr_image_bytes(&bytes, lang)?;
+    if copy {
+        clipboard::copy_text(&text)?;
+    }
+    Ok(text)
+}
+
+/// Launch the configured external annotation editor (e.g. `swappy`) with `-f <input> -o <dest>`.
+/// Returns `Ok(Some(dest))` if the user saved an annotated image (also copied to clipboard).
+pub fn edit_in_external_editor(
+    item: &HistoryItem,
+    config: &Config,
+    cache: &CacheManager,
+) -> Result<Option<PathBuf>> {
+    let input = cache.materialize_export(item)?;
+    let dest = config.next_capture_path();
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed creating save directory {}", parent.display()))?;
+    }
+
+    let status = Command::new(&config.editor_cmd)
+        .arg("-f")
+        .arg(&input)
+        .arg("-o")
+        .arg(&dest)
+        .status()
+        .with_context(|| format!("failed spawning external editor `{}`", config.editor_cmd))?;
+
+    if !status.success() {
+        return Ok(None);
+    }
+    if let Ok(meta) = fs::metadata(&dest)
+        && meta.is_file()
+        && meta.len() > 0
+    {
+        if let Ok(bytes) = fs::read(&dest) {
+            let _ = clipboard::copy_image_bytes(&bytes);
+        }
+        return Ok(Some(dest));
+    }
+    Ok(None)
 }
 
 pub fn save_clip_item(
@@ -207,6 +270,7 @@ mod tests {
             format: Some("png".to_string()),
             dimensions: None,
             timestamp: Some(10),
+            also_in_clipboard: None,
         };
         let cfg = Config {
             save_dir: dir.path().join("nested_out"),

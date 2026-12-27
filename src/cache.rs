@@ -396,6 +396,7 @@ mod tests {
             format: Some("png".to_string()),
             dimensions: None,
             timestamp: Some(secs as i64),
+            also_in_clipboard: None,
         }
     }
 
@@ -411,6 +412,7 @@ mod tests {
             format: Some("png".to_string()),
             dimensions: Some((640, 480)),
             timestamp: None,
+            also_in_clipboard: None,
         }
     }
 

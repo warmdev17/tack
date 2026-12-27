@@ -1,13 +1,18 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
-use crate::cli::{BackendChoice, CaptureArgs, CaptureMode};
+use crate::actions::{self, ResolvedTarget};
+use crate::cache::CacheManager;
+use crate::cli::{BackendChoice, CaptureArgs, CaptureMode, NotifyDispatchArgs, SourceFilter};
 use crate::clipboard;
 use crate::config::Config;
+use crate::daemon::{self, DaemonCommand};
+use crate::ocr;
 use crate::sound::{self, SoundSpec};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -21,6 +26,8 @@ pub struct CaptureResult {
     pub saved_path: Option<PathBuf>,
     pub copied_to_clipboard: bool,
     pub sent_native_notification: bool,
+    pub ocr_text: Option<String>,
+    pub pin_target: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,6 +238,8 @@ fn persist_and_copy(
         saved_path,
         copied_to_clipboard: copy_to_clipboard,
         sent_native_notification: false,
+        ocr_text: None,
+        pin_target: None,
     })
 }
 
@@ -281,6 +290,8 @@ fn run_niri_action(
         },
         copied_to_clipboard: true,
         sent_native_notification: true,
+        ocr_text: None,
+        pin_target: None,
     }))
 }
 
@@ -293,10 +304,26 @@ pub fn effective_capture_sound(config: &Config, args: &CaptureArgs) -> SoundSpec
 }
 
 pub fn build_notification_copy(mode: CaptureMode, res: &CaptureResult) -> (String, String) {
+    if mode == CaptureMode::Ocr {
+        let snippet = res
+            .ocr_text
+            .as_deref()
+            .map(|t| ocr::ocr_preview_snippet(t, 120))
+            .unwrap_or_default();
+        let body = if snippet.is_empty() {
+            "Copied extracted text".to_string()
+        } else {
+            snippet
+        };
+        return ("OCR copied".to_string(), body);
+    }
+
     let mode_label = match mode {
         CaptureMode::Region => "region",
         CaptureMode::Screen => "screen",
         CaptureMode::Window => "window",
+        CaptureMode::Pin => "pin",
+        CaptureMode::Ocr => "ocr",
     };
     let summary = format!("Screenshot: {mode_label}");
     let filename = res
@@ -314,6 +341,19 @@ pub fn build_notification_copy(mode: CaptureMode, res: &CaptureResult) -> (Strin
     (summary, body)
 }
 
+pub fn write_pin_temp_file(png_bytes: &[u8], cache_root: &Path) -> Result<PathBuf> {
+    let thumbs_dir = cache_root.join("thumbs");
+    fs::create_dir_all(&thumbs_dir)?;
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let target = thumbs_dir.join(format!("pin-{}-{ts}.png", std::process::id()));
+    fs::write(&target, png_bytes)
+        .with_context(|| format!("failed writing pin temp file at {}", target.display()))?;
+    Ok(target)
+}
+
 pub fn write_notify_preview(png_bytes: &[u8], cache_root: &Path) -> Result<PathBuf> {
     let thumbs_dir = cache_root.join("thumbs");
     fs::create_dir_all(&thumbs_dir)?;
@@ -327,6 +367,24 @@ pub fn write_notify_preview(png_bytes: &[u8], cache_root: &Path) -> Result<PathB
     Ok(target)
 }
 
+fn spawn_detached_tack(args: &[String]) {
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("tack"));
+    let _ = Command::new(exe)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+pub fn trigger_pin_target(target: &str) {
+    if !daemon::try_send(&DaemonCommand::Pin {
+        target: target.to_string(),
+    }) {
+        spawn_detached_tack(&["pin".to_string(), target.to_string()]);
+    }
+}
+
 pub fn send_capture_notification(
     mode: CaptureMode,
     res: &CaptureResult,
@@ -334,24 +392,143 @@ pub fn send_capture_notification(
     cache_root: &Path,
 ) {
     let (summary, body) = build_notification_copy(mode, res);
+    if mode == CaptureMode::Ocr {
+        let mut cmd = Command::new("notify-send");
+        cmd.args(["-a", "tack", "-t", "4000", &summary, &body])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let _ = cmd.spawn();
+        return;
+    }
+
     let icon_path = res
         .saved_path
         .clone()
         .or_else(|| png_bytes.and_then(|bytes| write_notify_preview(bytes, cache_root).ok()));
+    let target = res
+        .saved_path
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .map(|name| format!("file:{name}"))
+        .or_else(|| icon_path.as_ref().map(|p| p.to_string_lossy().into_owned()));
 
+    let mut args = vec![
+        "notify-dispatch".to_string(),
+        "--summary".to_string(),
+        summary,
+        "--body".to_string(),
+        body,
+    ];
+    if let Some(ref icon) = icon_path {
+        args.push("--icon".to_string());
+        args.push(icon.to_string_lossy().into_owned());
+    }
+    if let Some(ref t) = target {
+        args.push("--target".to_string());
+        args.push(t.clone());
+    }
+    spawn_detached_tack(&args);
+}
+
+pub fn run_notify_dispatch(args: &NotifyDispatchArgs, config: &Config) -> Result<()> {
     let mut cmd = Command::new("notify-send");
     cmd.args(["-a", "tack", "-t", "4000"]);
-    if let Some(ref icon) = icon_path {
+    if let Some(ref icon) = args.icon {
         cmd.arg("-i").arg(icon);
     }
-    cmd.args([&summary, &body])
+    if args.target.is_some() {
+        cmd.args([
+            "-A",
+            "default=Open in tack",
+            "-A",
+            "edit=Edit in swappy",
+            "-A",
+            "pin=Pin on screen",
+        ]);
+    }
+    cmd.args([&args.summary, &args.body])
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let _ = cmd.spawn();
+
+    let output = cmd.output().context("failed running `notify-send`")?;
+    if !output.status.success() {
+        return Ok(());
+    }
+    let chosen = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let Some(target) = args.target.as_deref() else {
+        return Ok(());
+    };
+
+    match chosen.as_str() {
+        "default" => {
+            if !daemon::try_send(&DaemonCommand::Show {
+                source: SourceFilter::All,
+                select: Some(target.to_string()),
+            }) {
+                spawn_detached_tack(&[
+                    "gui".to_string(),
+                    "--select".to_string(),
+                    target.to_string(),
+                ]);
+            }
+        }
+        "edit" => {
+            let cache = CacheManager::from_config(config);
+            if let Ok(resolved) = actions::resolve_item_or_path(config, target) {
+                let item = match resolved {
+                    ResolvedTarget::Item(item) => item,
+                    ResolvedTarget::DirectFile(p) => crate::sources::saved::item_from_saved_path(&p)?,
+                };
+                let _ = actions::edit_in_external_editor(&item, config, &cache);
+            }
+        }
+        "pin" => {
+            trigger_pin_target(target);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn capture_region_bytes(
+    config: &Config,
+    args: &CaptureArgs,
+    include_pointer: bool,
+) -> Result<Option<Vec<u8>>> {
+    if config.freeze_region && !args.no_freeze {
+        match crate::freeze::FreezeSession::start(include_pointer) {
+            Ok(session) => {
+                if let Some(geom) = run_slurp()? {
+                    let rect = crate::freeze::parse_slurp_geometry(&geom)?;
+                    let bytes = session.crop_to_png_and_unfreeze(rect)?;
+                    return Ok(Some(bytes));
+                }
+                session.unfreeze();
+                return Ok(None);
+            }
+            Err(err) => {
+                eprintln!(
+                    "tack: screen freeze unavailable ({err:#}), falling back to live region capture"
+                );
+            }
+        }
+    }
+
+    if let Some(geom) = run_slurp()? {
+        let bytes = run_grim_png(Some(&geom), None, include_pointer)?;
+        Ok(Some(bytes))
+    } else {
+        Ok(None)
+    }
 }
 
 pub fn run_capture(config: &Config, args: &CaptureArgs) -> Result<CaptureOutcome> {
+    if args.delay > 0 {
+        std::thread::sleep(Duration::from_secs(args.delay));
+    }
+
     let backend_choice = args.backend.unwrap_or(config.capture_backend);
     let backend = resolve_backend(backend_choice);
     let include_pointer = !args.no_pointer;
@@ -370,100 +547,66 @@ pub fn run_capture(config: &Config, args: &CaptureArgs) -> Result<CaptureOutcome
 
     let mut captured_bytes: Option<Vec<u8>> = None;
 
-    let outcome = match backend {
-        ResolvedBackend::Niri => {
-            if args.save_only {
-                bail!("`--save-only` is not supported by `--backend niri` (niri always writes to clipboard); omit `--backend niri` to use grim");
-            }
-            match args.mode {
-                CaptureMode::Region => {
-                    if args.clipboard_only {
-                        bail!("`region --clipboard-only` is not supported by `--backend niri`");
-                    }
-                    run_niri_action("screenshot", None, dest_path.as_deref(), include_pointer)?
-                }
-                CaptureMode::Screen => run_niri_action(
-                    "screenshot-screen",
-                    Some(should_save),
-                    dest_path.as_deref(),
-                    include_pointer,
-                )?,
-                CaptureMode::Window => run_niri_action(
-                    "screenshot-window",
-                    Some(should_save),
-                    dest_path.as_deref(),
-                    include_pointer,
-                )?,
+    let outcome = match args.mode {
+        CaptureMode::Ocr => {
+            if let Some(bytes) = capture_region_bytes(config, args, include_pointer)? {
+                let text = ocr::ocr_image_bytes(&bytes, &config.ocr_lang)?;
+                clipboard::copy_text(&text)?;
+                CaptureOutcome::Captured(CaptureResult {
+                    saved_path: None,
+                    copied_to_clipboard: true,
+                    sent_native_notification: false,
+                    ocr_text: Some(text),
+                    pin_target: None,
+                })
+            } else {
+                CaptureOutcome::Cancelled
             }
         }
-        ResolvedBackend::Grim => match args.mode {
-            CaptureMode::Region => {
-                if config.freeze_region && !args.no_freeze {
-                    match crate::freeze::FreezeSession::start(include_pointer) {
-                        Ok(session) => {
-                            if let Some(geom) = run_slurp()? {
-                                let rect = crate::freeze::parse_slurp_geometry(&geom)?;
-                                let bytes = session.crop_to_png_and_unfreeze(rect)?;
-                                let res =
-                                    persist_and_copy(&bytes, dest_path.as_deref(), should_copy)?;
-                                captured_bytes = Some(bytes);
-                                CaptureOutcome::Captured(res)
-                            } else {
-                                session.unfreeze();
-                                CaptureOutcome::Cancelled
-                            }
-                        }
-                        Err(err) => {
-                            eprintln!(
-                                "tack: screen freeze unavailable ({err:#}), falling back to live region capture"
-                            );
-                            if let Some(geom) = run_slurp()? {
-                                let bytes = run_grim_png(Some(&geom), None, include_pointer)?;
-                                let res =
-                                    persist_and_copy(&bytes, dest_path.as_deref(), should_copy)?;
-                                captured_bytes = Some(bytes);
-                                CaptureOutcome::Captured(res)
-                            } else {
-                                CaptureOutcome::Cancelled
-                            }
-                        }
-                    }
-                } else if let Some(geom) = run_slurp()? {
-                    let bytes = run_grim_png(Some(&geom), None, include_pointer)?;
-                    let res = persist_and_copy(&bytes, dest_path.as_deref(), should_copy)?;
-                    captured_bytes = Some(bytes);
-                    CaptureOutcome::Captured(res)
-                } else {
-                    CaptureOutcome::Cancelled
-                }
-            }
-            CaptureMode::Screen => {
-                let focused = if args.all_outputs {
-                    None
-                } else {
-                    detect_focused_output()
+        CaptureMode::Pin => {
+            if let Some(bytes) = capture_region_bytes(config, args, include_pointer)? {
+                let mut res = persist_and_copy(&bytes, dest_path.as_deref(), should_copy)?;
+                let pin_path = match res.saved_path.clone() {
+                    Some(p) => p,
+                    None => write_pin_temp_file(&bytes, &Config::cache_root())?,
                 };
-                let bytes = run_grim_png(None, focused.as_deref(), include_pointer)?;
-                let res = persist_and_copy(&bytes, dest_path.as_deref(), should_copy)?;
+                res.pin_target = Some(pin_path.to_string_lossy().into_owned());
                 captured_bytes = Some(bytes);
                 CaptureOutcome::Captured(res)
+            } else {
+                CaptureOutcome::Cancelled
             }
-            CaptureMode::Window => {
-                if backend_choice == BackendChoice::Auto && !args.save_only && is_niri_session() {
-                    run_niri_action(
+        }
+        _ => match backend {
+            ResolvedBackend::Niri => {
+                if args.save_only {
+                    bail!("`--save-only` is not supported by `--backend niri` (niri always writes to clipboard); omit `--backend niri` to use grim");
+                }
+                match args.mode {
+                    CaptureMode::Region => {
+                        if args.clipboard_only {
+                            bail!("`region --clipboard-only` is not supported by `--backend niri`");
+                        }
+                        run_niri_action("screenshot", None, dest_path.as_deref(), include_pointer)?
+                    }
+                    CaptureMode::Screen => run_niri_action(
+                        "screenshot-screen",
+                        Some(should_save),
+                        dest_path.as_deref(),
+                        include_pointer,
+                    )?,
+                    CaptureMode::Window => run_niri_action(
                         "screenshot-window",
                         Some(should_save),
                         dest_path.as_deref(),
                         include_pointer,
-                    )?
-                } else {
-                    let geom = if let Some(g) = detect_focused_window_geometry() {
-                        Some(g)
-                    } else {
-                        run_slurp()?
-                    };
-                    if let Some(geom) = geom {
-                        let bytes = run_grim_png(Some(&geom), None, include_pointer)?;
+                    )?,
+                    CaptureMode::Ocr | CaptureMode::Pin => unreachable!(),
+                }
+            }
+            ResolvedBackend::Grim => match args.mode {
+                CaptureMode::Region => {
+                    if let Some(bytes) = capture_region_bytes(config, args, include_pointer)? {
                         let res = persist_and_copy(&bytes, dest_path.as_deref(), should_copy)?;
                         captured_bytes = Some(bytes);
                         CaptureOutcome::Captured(res)
@@ -471,7 +614,44 @@ pub fn run_capture(config: &Config, args: &CaptureArgs) -> Result<CaptureOutcome
                         CaptureOutcome::Cancelled
                     }
                 }
-            }
+                CaptureMode::Screen => {
+                    let focused = if args.all_outputs {
+                        None
+                    } else {
+                        detect_focused_output()
+                    };
+                    let bytes = run_grim_png(None, focused.as_deref(), include_pointer)?;
+                    let res = persist_and_copy(&bytes, dest_path.as_deref(), should_copy)?;
+                    captured_bytes = Some(bytes);
+                    CaptureOutcome::Captured(res)
+                }
+                CaptureMode::Window => {
+                    if backend_choice == BackendChoice::Auto && !args.save_only && is_niri_session()
+                    {
+                        run_niri_action(
+                            "screenshot-window",
+                            Some(should_save),
+                            dest_path.as_deref(),
+                            include_pointer,
+                        )?
+                    } else {
+                        let geom = if let Some(g) = detect_focused_window_geometry() {
+                            Some(g)
+                        } else {
+                            run_slurp()?
+                        };
+                        if let Some(geom) = geom {
+                            let bytes = run_grim_png(Some(&geom), None, include_pointer)?;
+                            let res = persist_and_copy(&bytes, dest_path.as_deref(), should_copy)?;
+                            captured_bytes = Some(bytes);
+                            CaptureOutcome::Captured(res)
+                        } else {
+                            CaptureOutcome::Cancelled
+                        }
+                    }
+                }
+                CaptureMode::Ocr | CaptureMode::Pin => unreachable!(),
+            },
         },
     };
 
@@ -560,6 +740,7 @@ mod tests {
             no_sound: false,
             no_notify: false,
             no_freeze: false,
+            delay: 0,
         };
         assert_eq!(effective_capture_sound(&cfg, &base_args), SoundSpec::BuiltinSoft);
 
@@ -581,6 +762,8 @@ mod tests {
             saved_path: Some(PathBuf::from("/tmp/Screenshot-1.png")),
             copied_to_clipboard: true,
             sent_native_notification: false,
+            ocr_text: None,
+            pin_target: None,
         };
         let (sum, body) = build_notification_copy(CaptureMode::Region, &saved_and_copied);
         assert_eq!(sum, "Screenshot: region");
@@ -590,6 +773,8 @@ mod tests {
             saved_path: None,
             copied_to_clipboard: true,
             sent_native_notification: false,
+            ocr_text: None,
+            pin_target: None,
         };
         let (sum2, body2) = build_notification_copy(CaptureMode::Screen, &clip_only);
         assert_eq!(sum2, "Screenshot: screen");
@@ -599,10 +784,23 @@ mod tests {
             saved_path: Some(PathBuf::from("/tmp/shot.png")),
             copied_to_clipboard: false,
             sent_native_notification: false,
+            ocr_text: None,
+            pin_target: None,
         };
         let (sum3, body3) = build_notification_copy(CaptureMode::Window, &save_only);
         assert_eq!(sum3, "Screenshot: window");
         assert_eq!(body3, "Saved to shot.png");
+
+        let ocr_res = CaptureResult {
+            saved_path: None,
+            copied_to_clipboard: true,
+            sent_native_notification: false,
+            ocr_text: Some("Hello\n  world".to_string()),
+            pin_target: None,
+        };
+        let (sum4, body4) = build_notification_copy(CaptureMode::Ocr, &ocr_res);
+        assert_eq!(sum4, "OCR copied");
+        assert_eq!(body4, "Hello world");
 
         let dir = tempfile::tempdir().unwrap();
         let preview = write_notify_preview(b"\x89PNG\r\n\x1a\ntest", dir.path()).unwrap();

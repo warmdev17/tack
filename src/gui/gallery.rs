@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 
@@ -21,6 +21,8 @@ struct BoundCard {
     root: gtk::Box,
     picture: gtk::Picture,
     badge: gtk::Label,
+    star_label: gtk::Label,
+    mark_label: gtk::Label,
     title: gtk::Label,
     meta: gtk::Label,
 }
@@ -37,16 +39,37 @@ pub struct GalleryView {
     bound_cards: Rc<RefCell<HashMap<usize, BoundCard>>>,
     bound_pictures: Rc<RefCell<HashMap<String, Vec<gtk::Picture>>>>,
     texture_cache: Rc<RefCell<LruCache<String, gdk::Texture>>>,
+    marked_ids: Rc<RefCell<HashSet<String>>>,
+    favorite_ids: Rc<RefCell<BTreeSet<String>>>,
 }
 
-fn bind_card_to_item(
+fn update_card_indicators(
     bound: &BoundCard,
-    slot_idx: usize,
-    item: &HistoryItem,
-    bound_pictures: &RefCell<HashMap<String, Vec<gtk::Picture>>>,
-    texture_cache: &RefCell<LruCache<String, gdk::Texture>>,
-    worker: &ThumbWorker,
+    item_id: &str,
+    marked_ids: &RefCell<HashSet<String>>,
+    favorite_ids: &RefCell<BTreeSet<String>>,
 ) {
+    let is_fav = favorite_ids.borrow().contains(item_id);
+    let is_marked = marked_ids.borrow().contains(item_id);
+    bound.star_label.set_visible(is_fav);
+    bound.mark_label.set_visible(is_marked);
+    if is_marked {
+        bound.root.add_css_class("thumb-marked");
+    } else {
+        bound.root.remove_css_class("thumb-marked");
+    }
+}
+
+#[derive(Clone)]
+struct CardBindCtx {
+    bound_pictures: Rc<RefCell<HashMap<String, Vec<gtk::Picture>>>>,
+    texture_cache: Rc<RefCell<LruCache<String, gdk::Texture>>>,
+    marked_ids: Rc<RefCell<HashSet<String>>>,
+    favorite_ids: Rc<RefCell<BTreeSet<String>>>,
+    worker: Rc<ThumbWorker>,
+}
+
+fn bind_card_to_item(bound: &BoundCard, slot_idx: usize, item: &HistoryItem, ctx: &CardBindCtx) {
     bound.root.set_widget_name(&item.id);
     bound.picture.set_widget_name(&item.id);
     bound.title.set_text(&item.label);
@@ -54,7 +77,11 @@ fn bind_card_to_item(
 
     bound.badge.remove_css_class("badge-saved");
     bound.badge.remove_css_class("badge-clip");
-    if item.is_saved() {
+    bound.badge.remove_css_class("badge-both");
+    if item.is_saved_and_clipped() {
+        bound.badge.set_text("SAVED · CLIP");
+        bound.badge.add_css_class("badge-both");
+    } else if item.is_saved() {
         bound.badge.set_text("SAVED");
         bound.badge.add_css_class("badge-saved");
     } else {
@@ -62,17 +89,19 @@ fn bind_card_to_item(
         bound.badge.add_css_class("badge-clip");
     }
 
-    bound_pictures
+    update_card_indicators(bound, &item.id, &ctx.marked_ids, &ctx.favorite_ids);
+
+    ctx.bound_pictures
         .borrow_mut()
         .entry(item.id.clone())
         .or_default()
         .push(bound.picture.clone());
 
-    if let Some(tex) = texture_cache.borrow_mut().get(&item.id).cloned() {
+    if let Some(tex) = ctx.texture_cache.borrow_mut().get(&item.id).cloned() {
         bound.picture.set_paintable(Some(&tex));
     } else {
         bound.picture.set_paintable(gdk::Paintable::NONE);
-        worker.enqueue_thumb(slot_idx, item.clone());
+        ctx.worker.enqueue_thumb(slot_idx, item.clone());
     }
 }
 
@@ -80,6 +109,8 @@ impl GalleryView {
     pub fn new(
         cache: CacheManager,
         worker: Rc<ThumbWorker>,
+        marked_ids: Rc<RefCell<HashSet<String>>>,
+        favorite_ids: Rc<RefCell<BTreeSet<String>>>,
         on_selection_changed: Rc<dyn Fn(Option<usize>)>,
         on_activate: Rc<dyn Fn(usize)>,
     ) -> Self {
@@ -132,8 +163,16 @@ impl GalleryView {
                 title.set_hexpand(true);
                 title.set_ellipsize(pango::EllipsizeMode::Middle);
                 title.set_single_line_mode(true);
+                let star_label = gtk::Label::new(Some("★"));
+                star_label.add_css_class("badge-star");
+                star_label.set_visible(false);
+                let mark_label = gtk::Label::new(Some("✓"));
+                mark_label.add_css_class("badge-mark");
+                mark_label.set_visible(false);
                 footer_top.append(&badge);
                 footer_top.append(&title);
+                footer_top.append(&star_label);
+                footer_top.append(&mark_label);
 
                 let meta = gtk::Label::new(None);
                 meta.add_css_class("thumb-meta");
@@ -168,6 +207,8 @@ impl GalleryView {
                             root: card.clone(),
                             picture,
                             badge,
+                            star_label,
+                            mark_label,
                             title,
                             meta,
                         },
@@ -183,6 +224,8 @@ impl GalleryView {
             let bound_cards = Rc::clone(&bound_cards);
             let bound_pictures = Rc::clone(&bound_pictures);
             let texture_cache = Rc::clone(&texture_cache);
+            let marked_ids = Rc::clone(&marked_ids);
+            let favorite_ids = Rc::clone(&favorite_ids);
             let worker = Rc::clone(&worker);
             move |_factory, list_item| {
                 let list_item = list_item.downcast_ref::<gtk::ListItem>().unwrap();
@@ -208,14 +251,14 @@ impl GalleryView {
                     return;
                 };
 
-                bind_card_to_item(
-                    &bound,
-                    slot_idx,
-                    &item,
-                    &bound_pictures,
-                    &texture_cache,
-                    &worker,
-                );
+                let ctx = CardBindCtx {
+                    bound_pictures: Rc::clone(&bound_pictures),
+                    texture_cache: Rc::clone(&texture_cache),
+                    marked_ids: Rc::clone(&marked_ids),
+                    favorite_ids: Rc::clone(&favorite_ids),
+                    worker: Rc::clone(&worker),
+                };
+                bind_card_to_item(&bound, slot_idx, &item, &ctx);
             }
         });
 
@@ -318,6 +361,8 @@ impl GalleryView {
             bound_cards,
             bound_pictures,
             texture_cache,
+            marked_ids,
+            favorite_ids,
         }
     }
 
@@ -386,17 +431,17 @@ impl GalleryView {
             .collect();
         to_rebind.sort_unstable_by_key(|(slot_idx, _)| *slot_idx);
 
+        let ctx = CardBindCtx {
+            bound_pictures: Rc::clone(&self.bound_pictures),
+            texture_cache: Rc::clone(&self.texture_cache),
+            marked_ids: Rc::clone(&self.marked_ids),
+            favorite_ids: Rc::clone(&self.favorite_ids),
+            worker: Rc::clone(&self.worker),
+        };
         for (slot_idx, bound) in to_rebind {
             let item = self.items.borrow().get(slot_idx).cloned();
             if let Some(item) = item {
-                bind_card_to_item(
-                    &bound,
-                    slot_idx,
-                    &item,
-                    &self.bound_pictures,
-                    &self.texture_cache,
-                    &self.worker,
-                );
+                bind_card_to_item(&bound, slot_idx, &item, &ctx);
             }
         }
 
@@ -404,6 +449,22 @@ impl GalleryView {
             self.container.vadjustment().set_value(0.0);
         }
         self.select_index(target_idx);
+    }
+
+    pub fn refresh_card_indicators(&self, item_id: Option<&str>) {
+        let cards: Vec<BoundCard> = self.bound_cards.borrow().values().cloned().collect();
+        for bound in cards {
+            let wid = bound.root.widget_name().to_string();
+            if wid.is_empty() {
+                continue;
+            }
+            if let Some(target) = item_id
+                && wid != target
+            {
+                continue;
+            }
+            update_card_indicators(&bound, &wid, &self.marked_ids, &self.favorite_ids);
+        }
     }
 
     pub fn invalidate_texture(&self, item_id: &str) {

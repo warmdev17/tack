@@ -1,11 +1,13 @@
 pub mod gallery;
 pub mod layer_shell;
+pub mod pin;
 pub mod preview;
 pub mod theme;
 pub mod widgets;
 pub mod worker;
 
 use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -14,23 +16,29 @@ use gtk4 as gtk;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 
-use crate::actions;
+use crate::actions::{self, ResolvedTarget};
 use crate::cache::CacheManager;
 use crate::capture::{self, CaptureOutcome};
 use crate::cli::{BackendChoice, CaptureArgs, CaptureMode, SourceFilter};
 use crate::config::Config;
+use crate::daemon::{self, DaemonCommand};
+use crate::favorites::FavoritesStore;
 use crate::gui::gallery::GalleryView;
 use crate::gui::preview::PreviewView;
 use crate::gui::widgets::{
     ActionBar, SoundOverlay, StatusLine, ToastKind, TopBar, build_help_overlay,
 };
 use crate::gui::worker::{ThumbWorker, WorkResult};
-use crate::model::{HistoryItem, filter_items, merge_and_order_items};
+use crate::model::{HistoryItem, filter_items_with_favorites};
+use crate::ocr;
 use crate::sound::{self, PreviewPlayer, SoundChoice, SoundSpec};
-use crate::sources::{load_clipboard_items, saved::scan_saved_dir};
+use crate::sources::{load_clipboard_items, merge_items_for_config, saved::scan_saved_dir};
 use crate::vim::{GridContext, KeyInput, LogicalKey, VimAction, VimMode, VimState};
 
 struct AppController {
+    app: gtk::Application,
+    daemon_mode: bool,
+    shutting_down: Cell<bool>,
     config: RefCell<Config>,
     cache: CacheManager,
     worker: Rc<ThumbWorker>,
@@ -52,15 +60,44 @@ struct AppController {
     clip_items: RefCell<Vec<HistoryItem>>,
     all_items: RefCell<Vec<HistoryItem>>,
     filtered_items: RefCell<Vec<HistoryItem>>,
+    favorites: RefCell<FavoritesStore>,
+    favorite_ids: Rc<RefCell<BTreeSet<String>>>,
+    marked_ids: Rc<RefCell<HashSet<String>>>,
 }
 
 impl AppController {
+    fn grid_context(&self) -> GridContext {
+        GridContext {
+            count: self.gallery.len(),
+            selected: self.gallery.selected_index(),
+            columns: self.gallery.visible_columns(),
+            page_rows: self.gallery.visible_rows(),
+            has_active_filter: !self.search_query.borrow().is_empty(),
+            has_marks: !self.marked_ids.borrow().is_empty(),
+        }
+    }
+
+    fn quit_or_hide(&self) {
+        self.preview_player.borrow_mut().stop();
+        if self.daemon_mode && !self.shutting_down.get() {
+            self.help_overlay.set_visible(false);
+            self.sound_overlay.root.set_visible(false);
+            self.top_bar.search_entry.set_can_focus(false);
+            self.marked_ids.borrow_mut().clear();
+            self.status_line.set_marks_count(0);
+            self.vim.borrow_mut().set_mode(VimMode::Normal);
+            self.status_line.set_mode(VimMode::Normal);
+            self.stack.set_visible_child_name("gallery");
+            self.window.set_visible(false);
+        } else {
+            self.window.close();
+        }
+    }
+
     fn reload_sources(&self, select_id: Option<&str>) {
         self.worker.bump_generation();
-        let (save_dir, recent_clip_count) = {
-            let cfg = self.config.borrow();
-            (cfg.save_dir.clone(), cfg.all_recent_clip_count)
-        };
+        let cfg = self.config.borrow().clone();
+        let save_dir = cfg.save_dir.clone();
         let (saved, clip) = std::thread::scope(|scope| {
             let s = scope.spawn(|| scan_saved_dir(&save_dir).unwrap_or_default());
             let c = scope.spawn(|| load_clipboard_items().unwrap_or_default());
@@ -69,7 +106,7 @@ impl AppController {
                 c.join().unwrap_or_default(),
             )
         });
-        let merged = merge_and_order_items(saved.clone(), clip.clone(), recent_clip_count);
+        let merged = merge_items_for_config(saved.clone(), clip.clone(), &cfg);
 
         *self.saved_items.borrow_mut() = saved;
         *self.clip_items.borrow_mut() = clip;
@@ -84,10 +121,8 @@ impl AppController {
             self.status_line
                 .show_toast("Loading history...", ToastKind::Ok);
         }
-        let (save_dir, recent_clip_count) = {
-            let cfg = self.config.borrow();
-            (cfg.save_dir.clone(), cfg.all_recent_clip_count)
-        };
+        let cfg = self.config.borrow().clone();
+        let save_dir = cfg.save_dir.clone();
 
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
@@ -99,7 +134,7 @@ impl AppController {
                     c.join().unwrap_or_default(),
                 )
             });
-            let merged = merge_and_order_items(saved.clone(), clip.clone(), recent_clip_count);
+            let merged = merge_items_for_config(saved.clone(), clip.clone(), &cfg);
             let _ = tx.send_blocking((saved, clip, merged));
         });
 
@@ -118,21 +153,40 @@ impl AppController {
         });
     }
 
+    fn update_tab_counts(&self) {
+        let active_source = self.active_source.get();
+        let all_count = self.all_items.borrow().len();
+        let saved_count = self.saved_items.borrow().len();
+        let clip_count = self.clip_items.borrow().len();
+        let fav_count = {
+            let favs = self.favorite_ids.borrow();
+            self.all_items
+                .borrow()
+                .iter()
+                .filter(|item| favs.contains(&item.id))
+                .count()
+        };
+        self.top_bar
+            .update_tabs(active_source, all_count, saved_count, clip_count, fav_count);
+    }
+
     fn apply_filter_and_source(&self, preserve_id: Option<&str>) {
         let active_source = self.active_source.get();
         let query = self.search_query.borrow().clone();
-        let saved_count = self.saved_items.borrow().len();
-        let clip_count = self.clip_items.borrow().len();
 
-        self.top_bar
-            .update_tabs(active_source, saved_count, clip_count);
+        self.update_tab_counts();
         self.status_line.set_filter(&query);
+        self.status_line
+            .set_marks_count(self.marked_ids.borrow().len());
 
         let fallback_id = preserve_id
             .map(str::to_string)
             .or_else(|| self.gallery.selected_item().map(|i| i.id));
 
-        let visible = filter_items(&self.all_items.borrow(), active_source, &query);
+        let visible = {
+            let favs = self.favorite_ids.borrow();
+            filter_items_with_favorites(&self.all_items.borrow(), active_source, &query, &favs)
+        };
         *self.filtered_items.borrow_mut() = visible.clone();
         self.gallery.set_items(visible, fallback_id.as_deref());
         self.sync_selection_ui();
@@ -189,7 +243,7 @@ impl AppController {
         match actions::copy_item(&item) {
             Ok(_) => {
                 if self.config.borrow().copy_closes_gui {
-                    self.window.close();
+                    self.quit_or_hide();
                     return;
                 }
                 self.status_line
@@ -208,13 +262,31 @@ impl AppController {
     }
 
     fn yank_selected_path(&self) {
+        let marked = self.collect_marked_items();
+        if !marked.is_empty() {
+            match actions::copy_multiple_paths(&marked, &self.cache) {
+                Ok(n) => {
+                    if self.config.borrow().copy_closes_gui {
+                        self.quit_or_hide();
+                        return;
+                    }
+                    self.status_line
+                        .show_toast(&format!("Copied {n} paths to clipboard"), ToastKind::Ok);
+                }
+                Err(err) => {
+                    self.status_line
+                        .show_toast(&format!("Copy paths failed: {err}"), ToastKind::Err);
+                }
+            }
+            return;
+        }
         let Some(item) = self.gallery.selected_item() else {
             return;
         };
         match actions::copy_item_path(&item, &self.cache) {
             Ok(path) => {
                 if self.config.borrow().copy_closes_gui {
-                    self.window.close();
+                    self.quit_or_hide();
                     return;
                 }
                 self.status_line
@@ -227,7 +299,227 @@ impl AppController {
         }
     }
 
+    fn collect_marked_items(&self) -> Vec<HistoryItem> {
+        let marks = self.marked_ids.borrow();
+        if marks.is_empty() {
+            return Vec::new();
+        }
+        self.all_items
+            .borrow()
+            .iter()
+            .filter(|item| marks.contains(&item.id))
+            .cloned()
+            .collect()
+    }
+
+    fn ocr_selected(self: &Rc<Self>) {
+        let Some(item) = self.gallery.selected_item() else {
+            return;
+        };
+        let lang = self.config.borrow().ocr_lang.clone();
+        self.status_line
+            .show_toast(&format!("Running OCR ({lang})..."), ToastKind::Ok);
+
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let res = actions::ocr_item(&item, &lang, true);
+            let _ = tx.send_blocking(res);
+        });
+
+        let this = Rc::clone(self);
+        glib::MainContext::default().spawn_local(async move {
+            match rx.recv().await {
+                Ok(Ok(text)) => {
+                    let snippet = ocr::ocr_preview_snippet(&text, 64);
+                    let _ = std::process::Command::new("notify-send")
+                        .args(["-a", "tack", "-t", "3500", "OCR copied", &snippet])
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn();
+                    if this.config.borrow().copy_closes_gui {
+                        this.quit_or_hide();
+                    } else {
+                        this.status_line
+                            .show_toast(&format!("OCR copied: {snippet}"), ToastKind::Ok);
+                    }
+                }
+                Ok(Err(err)) => {
+                    this.status_line
+                        .show_toast(&format!("OCR failed: {err}"), ToastKind::Err);
+                }
+                Err(err) => {
+                    this.status_line
+                        .show_toast(&format!("OCR error: {err}"), ToastKind::Err);
+                }
+            }
+        });
+    }
+
+    fn pin_selected(self: &Rc<Self>) {
+        let Some(item) = self.gallery.selected_item() else {
+            return;
+        };
+        let label = item.label.clone();
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let res = actions::load_item_bytes(&item);
+            let _ = tx.send_blocking(res);
+        });
+
+        let this = Rc::clone(self);
+        glib::MainContext::default().spawn_local(async move {
+            match rx.recv().await {
+                Ok(Ok(bytes)) => {
+                    if let Err(err) = pin::open_pin_window(&this.app, bytes, &label) {
+                        this.status_line
+                            .show_toast(&format!("Pin failed: {err}"), ToastKind::Err);
+                    } else {
+                        this.quit_or_hide();
+                    }
+                }
+                Ok(Err(err)) => {
+                    this.status_line
+                        .show_toast(&format!("Pin load failed: {err}"), ToastKind::Err);
+                }
+                Err(err) => {
+                    this.status_line
+                        .show_toast(&format!("Pin error: {err}"), ToastKind::Err);
+                }
+            }
+        });
+    }
+
+    fn edit_external(self: &Rc<Self>) {
+        let Some(item) = self.gallery.selected_item() else {
+            return;
+        };
+        let cfg = self.config.borrow().clone();
+        let cache = self.cache.clone();
+        self.window.set_visible(false);
+
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let res = actions::edit_in_external_editor(&item, &cfg, &cache);
+            let _ = tx.send_blocking(res);
+        });
+
+        let this = Rc::clone(self);
+        glib::MainContext::default().spawn_local(async move {
+            let res = rx.recv().await;
+            this.window.set_visible(true);
+            this.window.present();
+            match res {
+                Ok(Ok(Some(dest))) => {
+                    let select_id = dest
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| format!("file:{n}"));
+                    this.reload_sources_async(select_id, false);
+                    this.status_line
+                        .show_toast(&format!("Saved edit: {}", dest.display()), ToastKind::Ok);
+                }
+                Ok(Ok(None)) => {
+                    this.status_line
+                        .show_toast("Editor closed without saving", ToastKind::Warn);
+                }
+                Ok(Err(err)) => {
+                    this.status_line
+                        .show_toast(&format!("Editor failed: {err}"), ToastKind::Err);
+                }
+                Err(err) => {
+                    this.status_line
+                        .show_toast(&format!("Editor error: {err}"), ToastKind::Err);
+                }
+            }
+        });
+    }
+
+    fn toggle_favorite(&self) {
+        let Some(item) = self.gallery.selected_item() else {
+            return;
+        };
+        match self.favorites.borrow_mut().toggle(&item.id) {
+            Ok(is_fav) => {
+                if is_fav {
+                    self.favorite_ids.borrow_mut().insert(item.id.clone());
+                    self.status_line
+                        .show_toast(&format!("★ Starred {}", item.label), ToastKind::Ok);
+                } else {
+                    self.favorite_ids.borrow_mut().remove(&item.id);
+                    self.status_line
+                        .show_toast(&format!("Unstarred {}", item.label), ToastKind::Warn);
+                }
+                if self.active_source.get() == SourceFilter::Favorites {
+                    self.apply_filter_and_source(None);
+                } else {
+                    self.update_tab_counts();
+                    self.gallery.refresh_card_indicators(Some(&item.id));
+                }
+            }
+            Err(err) => {
+                self.status_line
+                    .show_toast(&format!("Favorite failed: {err}"), ToastKind::Err);
+            }
+        }
+    }
+
+    fn toggle_mark(&self, advance: bool) {
+        let Some(item) = self.gallery.selected_item() else {
+            return;
+        };
+        let now_marked = {
+            let mut marks = self.marked_ids.borrow_mut();
+            if marks.remove(&item.id) {
+                false
+            } else {
+                marks.insert(item.id.clone());
+                true
+            }
+        };
+        self.status_line
+            .set_marks_count(self.marked_ids.borrow().len());
+        self.gallery.refresh_card_indicators(Some(&item.id));
+        if now_marked {
+            self.status_line
+                .show_toast(&format!("Marked {}", item.label), ToastKind::Ok);
+        }
+        if advance {
+            let next =
+                (self.gallery.selected_index() + 1).min(self.gallery.len().saturating_sub(1));
+            self.gallery.select_index(next);
+        }
+    }
+
+    fn clear_marks(&self) {
+        self.marked_ids.borrow_mut().clear();
+        self.status_line.set_marks_count(0);
+        self.gallery.refresh_card_indicators(None);
+        self.status_line.show_toast("Cleared marks", ToastKind::Warn);
+    }
+
     fn save_selected_clip(&self) {
+        let marked: Vec<HistoryItem> = self
+            .collect_marked_items()
+            .into_iter()
+            .filter(HistoryItem::is_clipboard)
+            .collect();
+        if !marked.is_empty() {
+            let cfg = self.config.borrow();
+            let mut saved_count = 0usize;
+            for item in &marked {
+                if actions::save_clip_item(item, &cfg, None).is_ok() {
+                    saved_count += 1;
+                }
+            }
+            drop(cfg);
+            self.marked_ids.borrow_mut().clear();
+            self.status_line.set_marks_count(0);
+            self.reload_sources(None);
+            self.status_line
+                .show_toast(&format!("Saved {saved_count} marked clips"), ToastKind::Ok);
+            return;
+        }
         let Some(item) = self.gallery.selected_item() else {
             return;
         };
@@ -258,6 +550,15 @@ impl AppController {
     }
 
     fn request_delete(&self) {
+        let marked_count = self.marked_ids.borrow().len();
+        if marked_count > 0 {
+            self.status_line.set_mode(VimMode::ConfirmDelete);
+            self.status_line.set_persistent_prompt(
+                &format!("Delete {marked_count} marked items? [y/Enter] confirm · [n/Esc] cancel"),
+                ToastKind::Warn,
+            );
+            return;
+        }
         let Some(item) = self.gallery.selected_item() else {
             return;
         };
@@ -271,6 +572,28 @@ impl AppController {
     fn confirm_delete(&self) {
         let mode_after = self.vim.borrow().mode;
         self.status_line.set_mode(mode_after);
+        let marked = self.collect_marked_items();
+        if !marked.is_empty() {
+            let mut deleted = 0usize;
+            {
+                let cfg = self.config.borrow();
+                for item in &marked {
+                    if actions::delete_item(item, &cfg, false).is_ok() {
+                        self.gallery.invalidate_texture(&item.id);
+                        let _ = self.favorites.borrow_mut().remove(&item.id);
+                        self.favorite_ids.borrow_mut().remove(&item.id);
+                        deleted += 1;
+                    }
+                }
+            }
+            self.marked_ids.borrow_mut().clear();
+            self.status_line.set_marks_count(0);
+            self.reload_sources(None);
+            self.sync_selection_ui();
+            self.status_line
+                .show_toast(&format!("Deleted {deleted} marked items"), ToastKind::Ok);
+            return;
+        }
         let Some(item) = self.gallery.selected_item() else {
             self.status_line.clear_toast();
             return;
@@ -283,6 +606,8 @@ impl AppController {
         match del_res {
             Ok(()) => {
                 self.gallery.invalidate_texture(&item.id);
+                let _ = self.favorites.borrow_mut().remove(&item.id);
+                self.favorite_ids.borrow_mut().remove(&item.id);
                 self.reload_sources(None);
                 let new_len = self.gallery.len();
                 if new_len > 0 {
@@ -341,10 +666,12 @@ impl AppController {
         let next = match (self.active_source.get(), delta >= 0) {
             (SourceFilter::All, true) => SourceFilter::Saved,
             (SourceFilter::Saved, true) => SourceFilter::Clipboard,
-            (SourceFilter::Clipboard, true) => SourceFilter::All,
-            (SourceFilter::All, false) => SourceFilter::Clipboard,
+            (SourceFilter::Clipboard, true) => SourceFilter::Favorites,
+            (SourceFilter::Favorites, true) => SourceFilter::All,
+            (SourceFilter::All, false) => SourceFilter::Favorites,
             (SourceFilter::Saved, false) => SourceFilter::All,
             (SourceFilter::Clipboard, false) => SourceFilter::Saved,
+            (SourceFilter::Favorites, false) => SourceFilter::Clipboard,
         };
         self.switch_source(next);
     }
@@ -369,6 +696,7 @@ impl AppController {
                     no_sound: false,
                     no_notify: false,
                     no_freeze: false,
+                    delay: 0,
                 };
                 let res = capture::run_capture(&cfg, &args);
                 let _ = tx.send_blocking(res);
@@ -565,6 +893,13 @@ impl AppController {
             VimAction::Select(idx) => self.gallery.select_index(idx),
             VimAction::YankImage => self.yank_selected_image(),
             VimAction::YankPath => self.yank_selected_path(),
+            VimAction::OcrSelected => self.ocr_selected(),
+            VimAction::PinSelected => self.pin_selected(),
+            VimAction::EditExternal => self.edit_external(),
+            VimAction::ToggleFavorite => self.toggle_favorite(),
+            VimAction::ToggleMark => self.toggle_mark(false),
+            VimAction::ToggleMarkAndNext => self.toggle_mark(true),
+            VimAction::ClearMarks => self.clear_marks(),
             VimAction::OpenPreview => self.open_preview(self.gallery.selected_index()),
             VimAction::ClosePreview => self.close_preview(),
             VimAction::PreviewStep(delta) => self.step_preview(delta),
@@ -594,7 +929,7 @@ impl AppController {
             VimAction::SoundPreview => self.preview_selected_sound(),
             VimAction::SoundConfirm => self.confirm_selected_sound(),
             VimAction::SoundBrowseFile => self.browse_sound_file(),
-            VimAction::Quit => self.window.close(),
+            VimAction::Quit => self.quit_or_hide(),
         }
     }
 }
@@ -621,11 +956,66 @@ pub fn run_gui(
         else {
             return;
         };
-        build_window(app, config, initial_source, initial_select, force_window);
+        build_window(
+            app,
+            config,
+            initial_source,
+            initial_select,
+            force_window,
+            false,
+            None,
+        );
     });
 
     // Pass empty argv so GTK does not try to parse clap's CLI flags
     app.run_with_args(&[] as &[&str]);
+    Ok(())
+}
+
+/// Run the persistent background daemon serving instant `< 20 ms` overlay toggles and pins
+/// over `$XDG_RUNTIME_DIR/tack.sock`.
+pub fn run_daemon(config: Config) -> Result<()> {
+    let listener = daemon::bind_listener()?;
+    let (cmd_tx, cmd_rx) = async_channel::unbounded::<DaemonCommand>();
+
+    std::thread::spawn(move || {
+        for stream_res in listener.incoming() {
+            let Ok(stream) = stream_res else {
+                continue;
+            };
+            let Ok((cmd, stream)) = daemon::read_command(stream) else {
+                continue;
+            };
+            let is_quit = cmd == DaemonCommand::Quit;
+            daemon::write_ack(stream);
+            if cmd != DaemonCommand::Ping {
+                let _ = cmd_tx.send_blocking(cmd);
+            }
+            if is_quit {
+                break;
+            }
+        }
+    });
+
+    glib::set_prgname(Some("dev.tack.app"));
+    glib::set_application_name("tack");
+
+    let app = gtk::Application::builder()
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+
+    let config_cell = RefCell::new(Some(config));
+    let rx_cell = RefCell::new(Some(cmd_rx));
+    app.connect_activate(move |app| {
+        let Some(config) = config_cell.borrow_mut().take() else {
+            return;
+        };
+        let cmd_rx = rx_cell.borrow_mut().take();
+        build_window(app, config, SourceFilter::All, None, false, true, cmd_rx);
+    });
+
+    app.run_with_args(&[] as &[&str]);
+    daemon::remove_socket();
     Ok(())
 }
 
@@ -635,6 +1025,8 @@ fn build_window(
     initial_source: SourceFilter,
     initial_select: Option<String>,
     force_window: bool,
+    daemon_mode: bool,
+    daemon_rx: Option<async_channel::Receiver<DaemonCommand>>,
 ) {
     theme::install_css();
 
@@ -665,6 +1057,10 @@ fn build_window(
     let help_overlay = build_help_overlay();
     let sound_overlay = SoundOverlay::new();
 
+    let favorites_store = FavoritesStore::load();
+    let favorite_ids = Rc::new(RefCell::new(favorites_store.ids().clone()));
+    let marked_ids = Rc::new(RefCell::new(HashSet::new()));
+
     let controller_slot: Rc<RefCell<Option<Rc<AppController>>>> = Rc::new(RefCell::new(None));
 
     let on_sel_slot = Rc::clone(&controller_slot);
@@ -684,6 +1080,8 @@ fn build_window(
     let gallery = GalleryView::new(
         cache.clone(),
         Rc::clone(&worker),
+        Rc::clone(&marked_ids),
+        Rc::clone(&favorite_ids),
         on_selection_changed,
         on_activate,
     );
@@ -715,6 +1113,9 @@ fn build_window(
     window.set_child(Some(&main_box));
 
     let ctrl = Rc::new(AppController {
+        app: app.clone(),
+        daemon_mode,
+        shutting_down: Cell::new(false),
         config: RefCell::new(config),
         cache,
         worker,
@@ -736,6 +1137,9 @@ fn build_window(
         clip_items: RefCell::new(Vec::new()),
         all_items: RefCell::new(Vec::new()),
         filtered_items: RefCell::new(Vec::new()),
+        favorites: RefCell::new(favorites_store),
+        favorite_ids,
+        marked_ids,
     });
     *controller_slot.borrow_mut() = Some(Rc::clone(&ctrl));
 
@@ -754,20 +1158,19 @@ fn build_window(
             .tab_clip
             .connect_clicked(move |_| c.switch_source(SourceFilter::Clipboard));
         let c = Rc::clone(&ctrl);
+        top_bar
+            .tab_fav
+            .connect_clicked(move |_| c.switch_source(SourceFilter::Favorites));
+        let c = Rc::clone(&ctrl);
         top_bar.sound_btn.connect_clicked(move |_| {
+            let ctx = c.grid_context();
             let act = c.vim.borrow_mut().handle_key(
                 KeyInput {
                     key: LogicalKey::Char('S'),
                     ctrl: false,
                     shift: true,
                 },
-                GridContext {
-                    count: c.gallery.len(),
-                    selected: c.gallery.selected_index(),
-                    columns: c.gallery.visible_columns(),
-                    page_rows: c.gallery.visible_rows(),
-                    has_active_filter: !c.search_query.borrow().is_empty(),
-                },
+                ctx,
             );
             c.dispatch_vim_action(act);
         });
@@ -802,6 +1205,18 @@ fn build_window(
             .connect_clicked(move |_| c.yank_selected_image());
         let c = Rc::clone(&ctrl);
         action_bar
+            .ocr_btn
+            .connect_clicked(move |_| c.ocr_selected());
+        let c = Rc::clone(&ctrl);
+        action_bar
+            .pin_btn
+            .connect_clicked(move |_| c.pin_selected());
+        let c = Rc::clone(&ctrl);
+        action_bar
+            .edit_btn
+            .connect_clicked(move |_| c.edit_external());
+        let c = Rc::clone(&ctrl);
+        action_bar
             .path_btn
             .connect_clicked(move |_| c.yank_selected_path());
         let c = Rc::clone(&ctrl);
@@ -809,21 +1224,17 @@ fn build_window(
             .save_btn
             .connect_clicked(move |_| c.save_selected_clip());
         let c = Rc::clone(&ctrl);
-        action_bar
-            .preview_btn
-            .connect_clicked(move |_| c.open_preview(c.gallery.selected_index()));
-        let c = Rc::clone(&ctrl);
         action_bar.delete_btn.connect_clicked(move |_| {
             if c.vim.borrow().mode == VimMode::Normal {
-                c.vim
-                    .borrow_mut()
-                    .handle_key(KeyInput { key: LogicalKey::Char('d'), ctrl: false, shift: false }, GridContext {
-                        count: c.gallery.len(),
-                        selected: c.gallery.selected_index(),
-                        columns: c.gallery.visible_columns(),
-                        page_rows: c.gallery.visible_rows(),
-                        has_active_filter: !c.search_query.borrow().is_empty(),
-                    });
+                let ctx = c.grid_context();
+                c.vim.borrow_mut().handle_key(
+                    KeyInput {
+                        key: LogicalKey::Char('d'),
+                        ctrl: false,
+                        shift: false,
+                    },
+                    ctx,
+                );
                 c.request_delete();
             }
         });
@@ -836,23 +1247,30 @@ fn build_window(
             .connect_clicked(move |_| c.yank_selected_image());
         let c = Rc::clone(&ctrl);
         preview
+            .ocr_btn
+            .connect_clicked(move |_| c.ocr_selected());
+        let c = Rc::clone(&ctrl);
+        preview
+            .pin_btn
+            .connect_clicked(move |_| c.pin_selected());
+        let c = Rc::clone(&ctrl);
+        preview
+            .edit_btn
+            .connect_clicked(move |_| c.edit_external());
+        let c = Rc::clone(&ctrl);
+        preview
             .save_btn
             .connect_clicked(move |_| c.save_selected_clip());
         let c = Rc::clone(&ctrl);
         preview.delete_btn.connect_clicked(move |_| {
+            let ctx = c.grid_context();
             let act = c.vim.borrow_mut().handle_key(
                 KeyInput {
                     key: LogicalKey::Char('d'),
                     ctrl: false,
                     shift: false,
                 },
-                GridContext {
-                    count: c.gallery.len(),
-                    selected: c.gallery.selected_index(),
-                    columns: c.gallery.visible_columns(),
-                    page_rows: c.gallery.visible_rows(),
-                    has_active_filter: !c.search_query.borrow().is_empty(),
-                },
+                ctx,
             );
             c.dispatch_vim_action(act);
         });
@@ -867,37 +1285,27 @@ fn build_window(
             .connect_clicked(move |_| c.browse_sound_file());
         let c = Rc::clone(&ctrl);
         sound_overlay.apply_btn.connect_clicked(move |_| {
+            let ctx = c.grid_context();
             let act = c.vim.borrow_mut().handle_key(
                 KeyInput {
                     key: LogicalKey::Enter,
                     ctrl: false,
                     shift: false,
                 },
-                GridContext {
-                    count: c.gallery.len(),
-                    selected: c.gallery.selected_index(),
-                    columns: c.gallery.visible_columns(),
-                    page_rows: c.gallery.visible_rows(),
-                    has_active_filter: !c.search_query.borrow().is_empty(),
-                },
+                ctx,
             );
             c.dispatch_vim_action(act);
         });
         let c = Rc::clone(&ctrl);
         sound_overlay.close_btn.connect_clicked(move |_| {
+            let ctx = c.grid_context();
             let act = c.vim.borrow_mut().handle_key(
                 KeyInput {
                     key: LogicalKey::Escape,
                     ctrl: false,
                     shift: false,
                 },
-                GridContext {
-                    count: c.gallery.len(),
-                    selected: c.gallery.selected_index(),
-                    columns: c.gallery.visible_columns(),
-                    page_rows: c.gallery.visible_rows(),
-                    has_active_filter: !c.search_query.borrow().is_empty(),
-                },
+                ctx,
             );
             c.dispatch_vim_action(act);
         });
@@ -936,13 +1344,7 @@ fn build_window(
                 return glib::Propagation::Proceed;
             }
 
-            let grid_ctx = GridContext {
-                count: c.gallery.len(),
-                selected: c.gallery.selected_index(),
-                columns: c.gallery.visible_columns(),
-                page_rows: c.gallery.visible_rows(),
-                has_active_filter: !c.search_query.borrow().is_empty(),
-            };
+            let grid_ctx = c.grid_context();
 
             let action = c.vim.borrow_mut().handle_key(input, grid_ctx);
             c.dispatch_vim_action(action);
@@ -1001,9 +1403,95 @@ fn build_window(
         });
     }
 
-    window.present();
-    gallery.grid.grab_focus();
-    ctrl.reload_sources_async(initial_select, true);
+    if daemon_mode {
+        // Keep the daemon process alive across window hides.
+        let hold_guard = Box::leak(Box::new(app.hold()));
+        let _ = hold_guard;
+
+        let c_close = Rc::clone(&ctrl);
+        window.connect_close_request(move |_| {
+            if c_close.shutting_down.get() {
+                glib::Propagation::Proceed
+            } else {
+                c_close.quit_or_hide();
+                glib::Propagation::Stop
+            }
+        });
+
+        if let Some(rx) = daemon_rx {
+            let c = Rc::clone(&ctrl);
+            glib::MainContext::default().spawn_local(async move {
+                while let Ok(cmd) = rx.recv().await {
+                    match cmd {
+                        DaemonCommand::Toggle { source, select } => {
+                            if c.window.is_visible() {
+                                c.quit_or_hide();
+                            } else {
+                                c.active_source.set(source);
+                                c.window.set_visible(true);
+                                c.window.present();
+                                c.gallery.grid.grab_focus();
+                                c.reload_sources_async(select, false);
+                            }
+                        }
+                        DaemonCommand::Show { source, select } => {
+                            c.active_source.set(source);
+                            c.window.set_visible(true);
+                            c.window.present();
+                            c.gallery.grid.grab_focus();
+                            c.reload_sources_async(select, false);
+                        }
+                        DaemonCommand::Hide => {
+                            c.quit_or_hide();
+                        }
+                        DaemonCommand::Pin { target } => {
+                            let cfg = c.config.borrow().clone();
+                            let (tx, rx_pin) = async_channel::bounded(1);
+                            std::thread::spawn(move || {
+                                let res = actions::resolve_item_or_path(&cfg, &target).and_then(
+                                    |resolved| match resolved {
+                                        ResolvedTarget::Item(item) => {
+                                            Ok((actions::load_item_bytes(&item)?, item.label))
+                                        }
+                                        ResolvedTarget::DirectFile(p) => {
+                                            let name = p
+                                                .file_name()
+                                                .and_then(|n| n.to_str())
+                                                .unwrap_or("pin")
+                                                .to_string();
+                                            Ok((std::fs::read(&p)?, name))
+                                        }
+                                    },
+                                );
+                                let _ = tx.send_blocking(res);
+                            });
+                            let c_pin = Rc::clone(&c);
+                            glib::MainContext::default().spawn_local(async move {
+                                if let Ok(Ok((bytes, label))) = rx_pin.recv().await {
+                                    let _ = pin::open_pin_window(&c_pin.app, bytes, &label);
+                                }
+                            });
+                        }
+                        DaemonCommand::Ping => {}
+                        DaemonCommand::Quit => {
+                            c.shutting_down.set(true);
+                            daemon::remove_socket();
+                            c.window.close();
+                            c.app.quit();
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+
+        // Pre-warm history silently in the background so the first toggle is instant.
+        ctrl.reload_sources_async(initial_select, false);
+    } else {
+        window.present();
+        gallery.grid.grab_focus();
+        ctrl.reload_sources_async(initial_select, true);
+    }
 }
 
 fn translate_gdk_key(keyval: gdk::Key, mods: gdk::ModifierType) -> Option<KeyInput> {

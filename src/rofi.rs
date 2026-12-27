@@ -146,6 +146,7 @@ mod tests {
             format: Some("png".to_string()),
             dimensions: Some((1920, 1080)),
             timestamp: None,
+            also_in_clipboard: None,
         }
     }
 

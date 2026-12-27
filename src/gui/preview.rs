@@ -21,6 +21,9 @@ pub struct PreviewView {
     zoom_label: gtk::Label,
     pub back_btn: gtk::Button,
     pub copy_btn: gtk::Button,
+    pub ocr_btn: gtk::Button,
+    pub pin_btn: gtk::Button,
+    pub edit_btn: gtk::Button,
     pub save_btn: gtk::Button,
     pub delete_btn: gtk::Button,
     scroll: gtk::ScrolledWindow,
@@ -67,6 +70,18 @@ impl PreviewView {
         copy_btn.add_css_class("mocha-btn-accent");
         copy_btn.set_focusable(false);
 
+        let ocr_btn = gtk::Button::with_label("OCR [o]");
+        ocr_btn.add_css_class("mocha-btn");
+        ocr_btn.set_focusable(false);
+
+        let pin_btn = gtk::Button::with_label("Pin [p]");
+        pin_btn.add_css_class("mocha-btn");
+        pin_btn.set_focusable(false);
+
+        let edit_btn = gtk::Button::with_label("Edit [e]");
+        edit_btn.add_css_class("mocha-btn");
+        edit_btn.set_focusable(false);
+
         let save_btn = gtk::Button::with_label("Save [s]");
         save_btn.add_css_class("mocha-btn-green");
         save_btn.set_focusable(false);
@@ -79,6 +94,9 @@ impl PreviewView {
         header.append(&title_box);
         header.append(&zoom_label);
         header.append(&copy_btn);
+        header.append(&ocr_btn);
+        header.append(&pin_btn);
+        header.append(&edit_btn);
         header.append(&save_btn);
         header.append(&delete_btn);
 
@@ -107,6 +125,9 @@ impl PreviewView {
             zoom_label,
             back_btn,
             copy_btn,
+            ocr_btn,
+            pin_btn,
+            edit_btn,
             save_btn,
             delete_btn,
             scroll,

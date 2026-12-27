@@ -1,0 +1,46 @@
+# Maintainer: warmdev17
+pkgname=tack-git
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Native-Rust Wayland screenshot capture, Catppuccin Mocha GTK4 overlay gallery with Vim mode, freeze, OCR, and sticky pins"
+arch=('x86_64' 'aarch64')
+url="https://github.com/warmdev17/tack"
+license=('MIT')
+depends=('gtk4' 'gtk4-layer-shell' 'grim' 'slurp' 'wl-clipboard' 'wayland')
+optdepends=(
+  'cliphist: clipboard image history'
+  'tesseract: OCR text extraction'
+  'tesseract-data-eng: English OCR data'
+  'tesseract-data-vie: Vietnamese OCR data'
+  'swappy: quick external annotation editor'
+  'libnotify: clickable desktop notifications'
+  'rofi: rofi history picker integration'
+)
+makedepends=('cargo' 'git')
+provides=('tack')
+conflicts=('tack')
+source=("git+${url}.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "${srcdir}/tack"
+  printf "0.1.0.r%s.%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+build() {
+  cd "${srcdir}/tack"
+  cargo build --release --locked
+}
+
+check() {
+  cd "${srcdir}/tack"
+  cargo test --release --locked
+}
+
+package() {
+  cd "${srcdir}/tack"
+  install -Dm755 "target/release/tack" "${pkgdir}/usr/bin/tack"
+  install -Dm644 "assets/dev.tack.app.desktop" "${pkgdir}/usr/share/applications/dev.tack.app.desktop"
+  install -Dm644 "assets/dev.tack.app.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/dev.tack.app.svg"
+  install -Dm644 "README.md" "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+}

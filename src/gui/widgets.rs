@@ -24,6 +24,7 @@ pub struct TopBar {
     pub tab_all: gtk::Button,
     pub tab_saved: gtk::Button,
     pub tab_clip: gtk::Button,
+    pub tab_fav: gtk::Button,
     pub search_entry: gtk::Entry,
     pub sound_btn: gtk::Button,
     pub capture_btn: gtk::Button,
@@ -52,13 +53,17 @@ impl TopBar {
         tab_saved.add_css_class("source-tab");
         tab_saved.set_focusable(false);
 
-        let tab_clip = gtk::Button::with_label("[3] Clipboard");
+        let tab_clip = gtk::Button::with_label("[3] Clip");
         tab_clip.add_css_class("source-tab");
         tab_clip.set_focusable(false);
 
+        let tab_fav = gtk::Button::with_label("[4] ★");
+        tab_fav.add_css_class("source-tab");
+        tab_fav.set_focusable(false);
+
         let search_entry = gtk::Entry::new();
         search_entry.add_css_class("search-input");
-        search_entry.set_placeholder_text(Some("  / search filename, dims, clip, saved..."));
+        search_entry.set_placeholder_text(Some("  / search filename, dims, star..."));
         search_entry.set_hexpand(true);
         search_entry.set_can_focus(false);
 
@@ -78,6 +83,7 @@ impl TopBar {
         root.append(&tab_all);
         root.append(&tab_saved);
         root.append(&tab_clip);
+        root.append(&tab_fav);
         root.append(&search_entry);
         root.append(&sound_btn);
         root.append(&capture_btn);
@@ -88,6 +94,7 @@ impl TopBar {
             tab_all,
             tab_saved,
             tab_clip,
+            tab_fav,
             search_entry,
             sound_btn,
             capture_btn,
@@ -100,18 +107,25 @@ impl TopBar {
         self.sound_btn.set_label(&format!("♪ {name} [S]"));
     }
 
-    pub fn update_tabs(&self, active: SourceFilter, saved_count: usize, clip_count: usize) {
-        let total = saved_count + clip_count;
-        self.tab_all.set_label(&format!("[1] All ({total})"));
+    pub fn update_tabs(
+        &self,
+        active: SourceFilter,
+        all_count: usize,
+        saved_count: usize,
+        clip_count: usize,
+        fav_count: usize,
+    ) {
+        self.tab_all.set_label(&format!("[1] All ({all_count})"));
         self.tab_saved
             .set_label(&format!("[2] Saved ({saved_count})"));
-        self.tab_clip
-            .set_label(&format!("[3] Clipboard ({clip_count})"));
+        self.tab_clip.set_label(&format!("[3] Clip ({clip_count})"));
+        self.tab_fav.set_label(&format!("[4] ★ ({fav_count})"));
 
         for (btn, filter) in [
             (&self.tab_all, SourceFilter::All),
             (&self.tab_saved, SourceFilter::Saved),
             (&self.tab_clip, SourceFilter::Clipboard),
+            (&self.tab_fav, SourceFilter::Favorites),
         ] {
             if active == filter {
                 btn.add_css_class("active");
@@ -128,9 +142,11 @@ pub struct ActionBar {
     title: gtk::Label,
     subtitle: gtk::Label,
     pub copy_btn: gtk::Button,
+    pub ocr_btn: gtk::Button,
+    pub pin_btn: gtk::Button,
+    pub edit_btn: gtk::Button,
     pub path_btn: gtk::Button,
     pub save_btn: gtk::Button,
-    pub preview_btn: gtk::Button,
     pub delete_btn: gtk::Button,
 }
 
@@ -167,6 +183,18 @@ impl ActionBar {
         copy_btn.add_css_class("mocha-btn-accent");
         copy_btn.set_focusable(false);
 
+        let ocr_btn = gtk::Button::with_label("OCR [o]");
+        ocr_btn.add_css_class("mocha-btn");
+        ocr_btn.set_focusable(false);
+
+        let pin_btn = gtk::Button::with_label("Pin [p]");
+        pin_btn.add_css_class("mocha-btn");
+        pin_btn.set_focusable(false);
+
+        let edit_btn = gtk::Button::with_label("Edit [e]");
+        edit_btn.add_css_class("mocha-btn");
+        edit_btn.set_focusable(false);
+
         let path_btn = gtk::Button::with_label("Path [Y]");
         path_btn.add_css_class("mocha-btn");
         path_btn.set_focusable(false);
@@ -175,19 +203,17 @@ impl ActionBar {
         save_btn.add_css_class("mocha-btn-green");
         save_btn.set_focusable(false);
 
-        let preview_btn = gtk::Button::with_label("Preview [Enter]");
-        preview_btn.add_css_class("mocha-btn");
-        preview_btn.set_focusable(false);
-
-        let delete_btn = gtk::Button::with_label("Delete [d]");
+        let delete_btn = gtk::Button::with_label("Del [d]");
         delete_btn.add_css_class("mocha-btn-danger");
         delete_btn.set_focusable(false);
 
         root.append(&info);
         root.append(&copy_btn);
+        root.append(&ocr_btn);
+        root.append(&pin_btn);
+        root.append(&edit_btn);
         root.append(&path_btn);
         root.append(&save_btn);
-        root.append(&preview_btn);
         root.append(&delete_btn);
 
         Self {
@@ -195,9 +221,11 @@ impl ActionBar {
             title,
             subtitle,
             copy_btn,
+            ocr_btn,
+            pin_btn,
+            edit_btn,
             path_btn,
             save_btn,
-            preview_btn,
             delete_btn,
         }
     }
@@ -212,18 +240,22 @@ impl ActionBar {
                 };
                 self.subtitle.set_text(&sub);
                 self.copy_btn.set_sensitive(true);
+                self.ocr_btn.set_sensitive(true);
+                self.pin_btn.set_sensitive(true);
+                self.edit_btn.set_sensitive(true);
                 self.path_btn.set_sensitive(true);
                 self.save_btn.set_sensitive(item.is_clipboard());
-                self.preview_btn.set_sensitive(true);
                 self.delete_btn.set_sensitive(item.is_saved() || item.cliphist_id().is_some());
             }
             None => {
                 self.title.set_text("No item selected");
                 self.subtitle.set_text("Press [c] to capture or [r] to refresh");
                 self.copy_btn.set_sensitive(false);
+                self.ocr_btn.set_sensitive(false);
+                self.pin_btn.set_sensitive(false);
+                self.edit_btn.set_sensitive(false);
                 self.path_btn.set_sensitive(false);
                 self.save_btn.set_sensitive(false);
-                self.preview_btn.set_sensitive(false);
                 self.delete_btn.set_sensitive(false);
             }
         }
@@ -234,6 +266,7 @@ impl ActionBar {
 pub struct StatusLine {
     pub root: gtk::Box,
     mode_label: gtk::Label,
+    marks_label: gtk::Label,
     filter_label: gtk::Label,
     toast_label: gtk::Label,
     right_label: gtk::Label,
@@ -255,6 +288,10 @@ impl StatusLine {
         mode_label.add_css_class("mode-pill");
         mode_label.add_css_class("mode-normal");
 
+        let marks_label = gtk::Label::new(None);
+        marks_label.add_css_class("badge-mark");
+        marks_label.set_visible(false);
+
         let filter_label = gtk::Label::new(None);
         filter_label.add_css_class("status-info");
 
@@ -268,6 +305,7 @@ impl StatusLine {
         right_label.add_css_class("status-info");
 
         root.append(&mode_label);
+        root.append(&marks_label);
         root.append(&filter_label);
         root.append(&toast_label);
         root.append(&right_label);
@@ -275,10 +313,20 @@ impl StatusLine {
         Self {
             root,
             mode_label,
+            marks_label,
             filter_label,
             toast_label,
             right_label,
             toast_seq: Rc::new(Cell::new(0)),
+        }
+    }
+
+    pub fn set_marks_count(&self, count: usize) {
+        if count > 0 {
+            self.marks_label.set_text(&format!("{count} marked"));
+            self.marks_label.set_visible(true);
+        } else {
+            self.marks_label.set_visible(false);
         }
     }
 
@@ -404,9 +452,14 @@ pub fn build_help_overlay() -> gtk::Box {
             ("Ctrl-d / Ctrl-u", "Half-page down / up"),
             ("Enter / Space", "Open full-res Preview"),
             ("y / Ctrl-c", "Copy image to top of clipboard"),
-            ("Y", "Copy image file path"),
-            ("s", "Save clipboard image to disk"),
-            ("d / Delete", "Delete item (with confirmation)"),
+            ("Y", "Copy image path(s) (marked batch)"),
+            ("o", "OCR extract text to clipboard"),
+            ("p", "Pin floating sticky overlay"),
+            ("e", "Annotate externally (swappy)"),
+            ("* / f", "Toggle favorite star"),
+            ("m / v / M", "Mark / mark+next / clear marks"),
+            ("s", "Save clipboard image(s) to disk"),
+            ("d / Delete", "Delete item(s) (with confirm)"),
         ],
     );
 
@@ -415,13 +468,13 @@ pub fn build_help_overlay() -> gtk::Box {
     add_help_rows(
         &right,
         &[
-            ("1 / 2 / 3", "All / Saved / Clipboard"),
+            ("1 / 2 / 3 / 4", "All / Saved / Clip / Starred"),
             ("Tab / S-Tab", "Cycle source tabs"),
             ("/", "Live search filter"),
             ("c", "Capture new region screenshot"),
             ("S", "Choose capture sound"),
             ("r", "Refresh saved & clipboard"),
-            ("Esc / q", "Clear filter / quit"),
+            ("Esc / q", "Clear marks/filter / hide"),
         ],
     );
     add_help_section(&right, "PREVIEW");
@@ -430,6 +483,7 @@ pub fn build_help_overlay() -> gtk::Box {
         &[
             ("h / l", "Previous / Next image"),
             ("+ / - / 0 / f", "Zoom in / out / 100% / Fit"),
+            ("o / p / e / *", "OCR / Pin / Edit / Star"),
             ("Esc / Enter", "Return to Gallery"),
         ],
     );

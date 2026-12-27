@@ -61,6 +61,7 @@ pub fn scan_saved_dir(dir: &Path) -> Result<Vec<HistoryItem>> {
             format: fmt,
             dimensions: None,
             timestamp: ts,
+            also_in_clipboard: None,
         });
     }
 
@@ -121,6 +122,7 @@ pub fn item_from_saved_path(path: &Path) -> Result<HistoryItem> {
         format: fmt,
         dimensions: None,
         timestamp: ts,
+        also_in_clipboard: None,
     })
 }
 

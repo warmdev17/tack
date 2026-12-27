@@ -54,6 +54,7 @@ pub fn parse_cliphist_list(raw: &[u8]) -> Vec<HistoryItem> {
             format: Some(fmt_lower),
             dimensions,
             timestamp: None,
+            also_in_clipboard: None,
         });
     }
     items
@@ -183,6 +184,7 @@ pub fn live_wl_paste_image() -> Result<Option<HistoryItem>> {
         format: Some(fmt),
         dimensions: None,
         timestamp: None,
+        also_in_clipboard: None,
     }))
 }
 

@@ -7,11 +7,13 @@ use serde::Serialize;
 
 use tack::actions::{self, ResolvedTarget};
 use tack::cache::CacheManager;
-use tack::capture::{self, CaptureOutcome};
+use tack::capture;
 use tack::cli::{
-    CacheAction, Cli, Command, GuiArgs, ListFormat, RofiAction, SoundAction, SourceFilter,
+    CacheAction, CaptureMode, Cli, Command, DaemonAction, GuiArgs, ListFormat, RofiAction,
+    SoundAction, SourceFilter,
 };
 use tack::config::Config;
+use tack::daemon::{self, DaemonCommand};
 use tack::gui;
 use tack::model::{HistoryItem, human_size};
 use tack::rofi;
@@ -43,14 +45,129 @@ fn run() -> Result<ExitCode> {
 
     match cli.command.unwrap_or_else(|| Command::Gui(GuiArgs::default())) {
         Command::Gui(args) => {
+            if !args.window {
+                let cmd = if args.select.is_some() {
+                    DaemonCommand::Show {
+                        source: args.source,
+                        select: args.select.clone(),
+                    }
+                } else {
+                    DaemonCommand::Toggle {
+                        source: args.source,
+                        select: None,
+                    }
+                };
+                if daemon::try_send(&cmd) {
+                    return Ok(ExitCode::SUCCESS);
+                }
+            }
             gui::run_gui(config, args.source, args.select, args.window)?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Daemon(args) => match args.action.unwrap_or(DaemonAction::Run) {
+            DaemonAction::Run => {
+                gui::run_daemon(config)?;
+                Ok(ExitCode::SUCCESS)
+            }
+            DaemonAction::Toggle => {
+                if daemon::try_send(&DaemonCommand::Toggle {
+                    source: SourceFilter::All,
+                    select: None,
+                }) {
+                    Ok(ExitCode::SUCCESS)
+                } else {
+                    eprintln!("tack daemon is not running");
+                    Ok(ExitCode::from(1))
+                }
+            }
+            DaemonAction::Show => {
+                if daemon::try_send(&DaemonCommand::Show {
+                    source: SourceFilter::All,
+                    select: None,
+                }) {
+                    Ok(ExitCode::SUCCESS)
+                } else {
+                    eprintln!("tack daemon is not running");
+                    Ok(ExitCode::from(1))
+                }
+            }
+            DaemonAction::Hide => {
+                let _ = daemon::try_send(&DaemonCommand::Hide);
+                Ok(ExitCode::SUCCESS)
+            }
+            DaemonAction::Quit => {
+                if daemon::try_send(&DaemonCommand::Quit) {
+                    println!("tack daemon stopped");
+                    Ok(ExitCode::SUCCESS)
+                } else {
+                    println!("tack daemon is not running");
+                    Ok(ExitCode::from(1))
+                }
+            }
+            DaemonAction::Status => {
+                if daemon::is_running() {
+                    println!("running ({})", daemon::socket_path().display());
+                    Ok(ExitCode::SUCCESS)
+                } else {
+                    println!("stopped");
+                    Ok(ExitCode::from(1))
+                }
+            }
+        },
+        Command::Ocr(args) => {
+            let lang = args.lang.as_deref().unwrap_or(&config.ocr_lang);
+            let text = match actions::resolve_item_or_path(&config, &args.target)? {
+                ResolvedTarget::Item(item) => actions::ocr_item(&item, lang, !args.no_copy)?,
+                ResolvedTarget::DirectFile(path) => {
+                    let bytes = std::fs::read(&path)?;
+                    let t = tack::ocr::ocr_image_bytes(&bytes, lang)?;
+                    if !args.no_copy {
+                        tack::clipboard::copy_text(&t)?;
+                    }
+                    t
+                }
+            };
+            println!("{text}");
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Pin { target } => {
+            if daemon::try_send(&DaemonCommand::Pin {
+                target: target.clone(),
+            }) {
+                return Ok(ExitCode::SUCCESS);
+            }
+            let (bytes, label) = match actions::resolve_item_or_path(&config, &target)? {
+                ResolvedTarget::Item(item) => (actions::load_item_bytes(&item)?, item.label),
+                ResolvedTarget::DirectFile(path) => {
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("pin")
+                        .to_string();
+                    (std::fs::read(&path)?, name)
+                }
+            };
+            gui::pin::run_standalone_pin(bytes, label)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::NotifyDispatch(args) => {
+            capture::run_notify_dispatch(&args, &config)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Capture(args) => match capture::run_capture(&config, &args)? {
-            CaptureOutcome::Cancelled => Ok(ExitCode::from(1)),
-            CaptureOutcome::Captured(res) => {
+            capture::CaptureOutcome::Cancelled => Ok(ExitCode::from(1)),
+            capture::CaptureOutcome::Captured(res) => {
+                if args.mode == CaptureMode::Ocr
+                    && let Some(ref text) = res.ocr_text
+                {
+                    println!("{text}");
+                    return Ok(ExitCode::SUCCESS);
+                }
                 if let Some(ref path) = res.saved_path {
                     println!("{}", path.display());
+                }
+                if let Some(ref pin_target) = res.pin_target {
+                    capture::trigger_pin_target(pin_target);
                 }
                 if args.open_gui {
                     let select_id = res.saved_path.as_ref().and_then(|p| {
@@ -58,7 +175,12 @@ fn run() -> Result<ExitCode> {
                             .and_then(|n| n.to_str())
                             .map(|n| format!("file:{n}"))
                     });
-                    gui::run_gui(config, SourceFilter::All, select_id, false)?;
+                    if !daemon::try_send(&DaemonCommand::Show {
+                        source: SourceFilter::All,
+                        select: select_id.clone(),
+                    }) {
+                        gui::run_gui(config, SourceFilter::All, select_id, false)?;
+                    }
                 }
                 Ok(ExitCode::SUCCESS)
             }
@@ -146,7 +268,12 @@ fn run() -> Result<ExitCode> {
                     println!("{}", path.display());
                 }
                 RofiAction::Gui => {
-                    gui::run_gui(config, args.source, Some(item.id.clone()), false)?;
+                    if !daemon::try_send(&DaemonCommand::Show {
+                        source: args.source,
+                        select: Some(item.id.clone()),
+                    }) {
+                        gui::run_gui(config, args.source, Some(item.id.clone()), false)?;
+                    }
                 }
             }
             Ok(ExitCode::SUCCESS)

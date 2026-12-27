@@ -293,6 +293,47 @@ gridview.tack-grid > child:selected .thumb-card {
     font-weight: 700;
 }
 
+.badge-both {
+    background-color: #1f3b3b;
+    color: #94e2d5;
+    border: none;
+    border-radius: 6px;
+    padding: 2px 7px;
+    font-size: 10px;
+    font-weight: 700;
+}
+
+.badge-star {
+    color: #f9e2af;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.badge-mark {
+    background-color: #89b4fa;
+    color: #11111b;
+    border: none;
+    border-radius: 5px;
+    padding: 1px 6px;
+    font-size: 10px;
+    font-weight: 700;
+}
+
+.thumb-card.thumb-marked {
+    background-color: #263147;
+    border: 2px solid #89b4fa;
+}
+
+window.tack-pin-window {
+    background-color: transparent;
+}
+
+.tack-pin-frame {
+    background-color: #11111b;
+    border-radius: 10px;
+    border: 2px solid #cba6f7;
+}
+
 .action-strip {
     background-color: #181825;
     border-top: 1px solid #313244;

@@ -295,6 +295,7 @@ mod tests {
             format: Some("png".to_string()),
             dimensions: Some((10, 10)),
             timestamp: None,
+            also_in_clipboard: None,
         }
     }
 
@@ -361,6 +362,7 @@ mod tests {
             format: Some("png".to_string()),
             dimensions: None,
             timestamp: Some(1),
+            also_in_clipboard: None,
         };
 
         let cache = CacheManager::new(dir.path().join("cache"), 160, 50);
@@ -399,6 +401,7 @@ mod tests {
             format: None,
             dimensions: None,
             timestamp: None,
+            also_in_clipboard: None,
         };
         let new_gen = worker.bump_generation();
         assert!(new_gen > initial_gen);

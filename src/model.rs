@@ -1,3 +1,4 @@
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -35,6 +36,8 @@ pub struct HistoryItem {
     pub format: Option<String>,
     pub dimensions: Option<(u32, u32)>,
     pub timestamp: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub also_in_clipboard: Option<u64>,
 }
 
 impl HistoryItem {
@@ -46,6 +49,9 @@ impl HistoryItem {
     }
 
     pub fn source_badge(&self) -> &'static str {
+        if self.is_saved_and_clipped() {
+            return "SAVED · CLIP";
+        }
         match self.source_kind() {
             SourceKind::Saved => "SAVED",
             SourceKind::Clipboard => "CLIP",
@@ -54,6 +60,10 @@ impl HistoryItem {
 
     pub fn is_saved(&self) -> bool {
         matches!(self.source, ItemSource::Saved { .. })
+    }
+
+    pub fn is_saved_and_clipped(&self) -> bool {
+        self.is_saved() && self.also_in_clipboard.is_some()
     }
 
     pub fn is_clipboard(&self) -> bool {
@@ -138,7 +148,117 @@ pub fn merge_and_order_items(
     out
 }
 
+pub fn sizes_could_match(exact_saved: u64, approx_clip: u64) -> bool {
+    if approx_clip < 1024 {
+        exact_saved == approx_clip
+    } else if approx_clip < 1024 * 1024 {
+        exact_saved.abs_diff(approx_clip) <= 1024
+    } else {
+        exact_saved.abs_diff(approx_clip) <= 65_536
+    }
+}
+
+/// Merge saved and clipboard items, deduplicating recent duplicates by lazy content hash.
+/// Up to the newest 30 saved items are compared against up to the newest 25 clipboard items
+/// when their byte sizes could match. Matched clips merge into the saved item (`SAVED · CLIP`)
+/// and keep the clip's top position when within `recent_clip_count`.
+pub fn merge_and_dedup_items<F>(
+    mut saved: Vec<HistoryItem>,
+    clipboard: Vec<HistoryItem>,
+    recent_clip_count: usize,
+    mut hash_item: F,
+) -> Vec<HistoryItem>
+where
+    F: FnMut(&HistoryItem) -> Option<[u8; 32]>,
+{
+    saved.sort_by(|a, b| {
+        b.mtime_nanos()
+            .cmp(&a.mtime_nanos())
+            .then_with(|| b.label.cmp(&a.label))
+    });
+
+    let saved_window = saved.len().min(30);
+    let clip_window = clipboard.len().min(25);
+    let mut saved_hashes: HashMap<usize, Option<[u8; 32]>> = HashMap::new();
+    let mut matched_saved: HashSet<usize> = HashSet::new();
+    let mut clip_matched_saved: HashMap<usize, usize> = HashMap::new();
+
+    for (c_idx, clip) in clipboard.iter().enumerate().take(clip_window) {
+        let Some(c_size) = clip.size_bytes else {
+            continue;
+        };
+        let mut clip_hash: Option<Option<[u8; 32]>> = None;
+        for (s_idx, sav) in saved.iter().enumerate().take(saved_window) {
+            if matched_saved.contains(&s_idx) {
+                continue;
+            }
+            let Some(s_size) = sav.size_bytes else {
+                continue;
+            };
+            if !sizes_could_match(s_size, c_size) {
+                continue;
+            }
+            let c_h = *clip_hash.get_or_insert_with(|| hash_item(clip));
+            let Some(c_digest) = c_h else {
+                break;
+            };
+            let s_h = *saved_hashes
+                .entry(s_idx)
+                .or_insert_with(|| hash_item(sav));
+            if s_h == Some(c_digest) {
+                matched_saved.insert(s_idx);
+                clip_matched_saved.insert(c_idx, s_idx);
+                break;
+            }
+        }
+    }
+
+    for (&c_idx, &s_idx) in &clip_matched_saved {
+        if let Some(clip_id) = clipboard[c_idx].cliphist_id() {
+            saved[s_idx].also_in_clipboard = Some(clip_id);
+        }
+    }
+
+    let split = recent_clip_count.min(clipboard.len());
+    let mut emitted_saved: HashSet<usize> = HashSet::new();
+    let mut out = Vec::with_capacity(saved.len() + clipboard.len());
+
+    for (c_idx, clip) in clipboard[..split].iter().enumerate() {
+        if let Some(&s_idx) = clip_matched_saved.get(&c_idx) {
+            out.push(saved[s_idx].clone());
+            emitted_saved.insert(s_idx);
+        } else {
+            out.push(clip.clone());
+        }
+    }
+
+    for (s_idx, sav) in saved.into_iter().enumerate() {
+        if !emitted_saved.contains(&s_idx) {
+            out.push(sav);
+        }
+    }
+
+    for (c_idx, clip) in clipboard[split..].iter().enumerate() {
+        let abs_idx = split + c_idx;
+        if !clip_matched_saved.contains_key(&abs_idx) {
+            out.push(clip.clone());
+        }
+    }
+
+    out
+}
+
 pub fn filter_items(items: &[HistoryItem], source: SourceFilter, query: &str) -> Vec<HistoryItem> {
+    let empty = BTreeSet::new();
+    filter_items_with_favorites(items, source, query, &empty)
+}
+
+pub fn filter_items_with_favorites(
+    items: &[HistoryItem],
+    source: SourceFilter,
+    query: &str,
+    favorites: &BTreeSet<String>,
+) -> Vec<HistoryItem> {
     let tokens: Vec<String> = query
         .split_whitespace()
         .map(|t| t.to_ascii_lowercase())
@@ -150,6 +270,7 @@ pub fn filter_items(items: &[HistoryItem], source: SourceFilter, query: &str) ->
             SourceFilter::All => true,
             SourceFilter::Saved => item.is_saved(),
             SourceFilter::Clipboard => item.is_clipboard(),
+            SourceFilter::Favorites => favorites.contains(&item.id),
         })
         .filter(|item| {
             if tokens.is_empty() {
@@ -160,13 +281,19 @@ pub fn filter_items(items: &[HistoryItem], source: SourceFilter, query: &str) ->
                 .map(|(w, h)| format!("{w}x{h}"))
                 .unwrap_or_default();
             let fmt = item.format.as_deref().unwrap_or("");
+            let star_tok = if favorites.contains(&item.id) {
+                "star fav favorite"
+            } else {
+                ""
+            };
             let haystack = format!(
-                "{} {} {} {} {}",
+                "{} {} {} {} {} {}",
                 item.label,
                 item.id,
                 item.source_badge(),
                 fmt,
-                dims
+                dims,
+                star_tok
             )
             .to_ascii_lowercase();
             tokens.iter().all(|tok| haystack.contains(tok))
@@ -192,6 +319,7 @@ mod tests {
             format: Some("png".to_string()),
             dimensions: Some(dims),
             timestamp: None,
+            also_in_clipboard: None,
         }
     }
 
@@ -207,6 +335,7 @@ mod tests {
             format: Some("png".to_string()),
             dimensions: None,
             timestamp: Some(secs as i64),
+            also_in_clipboard: None,
         }
     }
 
@@ -266,5 +395,62 @@ mod tests {
         assert_eq!(human_size(512), "512 B");
         assert_eq!(human_size(471 * 1024), "471 KiB");
         assert_eq!(human_size(2 * 1024 * 1024), "2.0 MiB");
+    }
+
+    #[test]
+    fn sizes_could_match_handles_tiers() {
+        assert!(sizes_could_match(512, 512));
+        assert!(!sizes_could_match(512, 513));
+        assert!(sizes_could_match(100_000, 100_800));
+        assert!(!sizes_could_match(100_000, 102_000));
+        assert!(sizes_could_match(2_000_000, 2_050_000));
+        assert!(!sizes_could_match(2_000_000, 2_200_000));
+    }
+
+    #[test]
+    fn merge_and_dedup_promotes_saved_and_sets_both_badge() {
+        let mut s_same = make_saved("shot-dup.png", 200);
+        s_same.size_bytes = Some(100_000);
+        let mut s_other = make_saved("shot-other.png", 100);
+        s_other.size_bytes = Some(50_000);
+
+        let mut c_same = make_clip(900, (1920, 1080));
+        c_same.size_bytes = Some(100_200);
+        let mut c_unique = make_clip(899, (800, 600));
+        c_unique.size_bytes = Some(10_000);
+
+        let merged = merge_and_dedup_items(
+            vec![s_other, s_same],
+            vec![c_same, c_unique],
+            15,
+            |item| match item.id.as_str() {
+                "file:shot-dup.png" | "clip:900" => Some([7u8; 32]),
+                "file:shot-other.png" => Some([1u8; 32]),
+                _ => Some([2u8; 32]),
+            },
+        );
+
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0].id, "file:shot-dup.png");
+        assert_eq!(merged[0].also_in_clipboard, Some(900));
+        assert_eq!(merged[0].source_badge(), "SAVED · CLIP");
+        assert_eq!(merged[1].id, "clip:899");
+        assert_eq!(merged[2].id, "file:shot-other.png");
+    }
+
+    #[test]
+    fn filter_items_with_favorites_matches_starred_ids() {
+        let items = vec![make_clip(1, (100, 100)), make_saved("fav.png", 50)];
+        let mut favs = BTreeSet::new();
+        favs.insert("file:fav.png".to_string());
+
+        let only_fav = filter_items_with_favorites(&items, SourceFilter::Favorites, "", &favs);
+        assert_eq!(only_fav.len(), 1);
+        assert_eq!(only_fav[0].id, "file:fav.png");
+
+        let by_star_query =
+            filter_items_with_favorites(&items, SourceFilter::All, "star", &favs);
+        assert_eq!(by_star_query.len(), 1);
+        assert_eq!(by_star_query[0].id, "file:fav.png");
     }
 }

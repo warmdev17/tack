@@ -24,6 +24,9 @@ pub struct Config {
     pub notify: bool,
     pub freeze_region: bool,
     pub overlay_mode: bool,
+    pub dedup_all: bool,
+    pub ocr_lang: String,
+    pub editor_cmd: String,
 }
 
 impl Default for Config {
@@ -42,6 +45,9 @@ impl Default for Config {
             notify: true,
             freeze_region: true,
             overlay_mode: true,
+            dedup_all: true,
+            ocr_lang: "eng+vie".to_string(),
+            editor_cmd: "swappy".to_string(),
         }
     }
 }
@@ -82,6 +88,17 @@ impl Config {
                 dirs::home_dir()
                     .unwrap_or_else(|| PathBuf::from("."))
                     .join(".cache")
+            })
+            .join("tack")
+    }
+
+    pub fn state_dir() -> PathBuf {
+        dirs::data_local_dir()
+            .unwrap_or_else(|| {
+                dirs::home_dir()
+                    .unwrap_or_else(|| PathBuf::from("."))
+                    .join(".local")
+                    .join("share")
             })
             .join("tack")
     }
@@ -191,6 +208,9 @@ mod tests {
         assert!(cfg.notify);
         assert!(cfg.freeze_region);
         assert!(cfg.overlay_mode);
+        assert!(cfg.dedup_all);
+        assert_eq!(cfg.ocr_lang, "eng+vie");
+        assert_eq!(cfg.editor_cmd, "swappy");
         assert_eq!(cfg.filename_format, "Screenshot-%Y-%m-%d-%H-%M-%S.png");
     }
 
