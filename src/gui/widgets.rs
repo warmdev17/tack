@@ -25,8 +25,10 @@ pub struct TopBar {
     pub tab_saved: gtk::Button,
     pub tab_clip: gtk::Button,
     pub tab_fav: gtk::Button,
+    pub tab_videos: gtk::Button,
     pub search_entry: gtk::Entry,
     pub sound_btn: gtk::Button,
+    pub record_btn: gtk::Button,
     pub capture_btn: gtk::Button,
     pub refresh_btn: gtk::Button,
 }
@@ -61,6 +63,10 @@ impl TopBar {
         tab_fav.add_css_class("source-tab");
         tab_fav.set_focusable(false);
 
+        let tab_videos = gtk::Button::with_label("[5] Videos");
+        tab_videos.add_css_class("source-tab");
+        tab_videos.set_focusable(false);
+
         let search_entry = gtk::Entry::new();
         search_entry.add_css_class("search-input");
         search_entry.set_placeholder_text(Some("  / search filename, dims, star..."));
@@ -70,6 +76,10 @@ impl TopBar {
         let sound_btn = gtk::Button::with_label("♪ builtin [S]");
         sound_btn.add_css_class("mocha-btn");
         sound_btn.set_focusable(false);
+
+        let record_btn = gtk::Button::with_label("● Rec [R]");
+        record_btn.add_css_class("mocha-btn");
+        record_btn.set_focusable(false);
 
         let capture_btn = gtk::Button::with_label("Capture [c]");
         capture_btn.add_css_class("mocha-btn-accent");
@@ -84,8 +94,10 @@ impl TopBar {
         root.append(&tab_saved);
         root.append(&tab_clip);
         root.append(&tab_fav);
+        root.append(&tab_videos);
         root.append(&search_entry);
         root.append(&sound_btn);
+        root.append(&record_btn);
         root.append(&capture_btn);
         root.append(&refresh_btn);
 
@@ -95,8 +107,10 @@ impl TopBar {
             tab_saved,
             tab_clip,
             tab_fav,
+            tab_videos,
             search_entry,
             sound_btn,
+            record_btn,
             capture_btn,
             refresh_btn,
         }
@@ -107,6 +121,18 @@ impl TopBar {
         self.sound_btn.set_label(&format!("♪ {name} [S]"));
     }
 
+    pub fn set_recording_state(&self, recording: bool) {
+        if recording {
+            self.record_btn.set_label("■ Stop [R]");
+            self.record_btn.remove_css_class("mocha-btn");
+            self.record_btn.add_css_class("mocha-btn-rec");
+        } else {
+            self.record_btn.set_label("● Rec [R]");
+            self.record_btn.remove_css_class("mocha-btn-rec");
+            self.record_btn.add_css_class("mocha-btn");
+        }
+    }
+
     pub fn update_tabs(
         &self,
         active: SourceFilter,
@@ -114,18 +140,22 @@ impl TopBar {
         saved_count: usize,
         clip_count: usize,
         fav_count: usize,
+        video_count: usize,
     ) {
         self.tab_all.set_label(&format!("[1] All ({all_count})"));
         self.tab_saved
             .set_label(&format!("[2] Saved ({saved_count})"));
         self.tab_clip.set_label(&format!("[3] Clip ({clip_count})"));
         self.tab_fav.set_label(&format!("[4] ★ ({fav_count})"));
+        self.tab_videos
+            .set_label(&format!("[5] Videos ({video_count})"));
 
         for (btn, filter) in [
             (&self.tab_all, SourceFilter::All),
             (&self.tab_saved, SourceFilter::Saved),
             (&self.tab_clip, SourceFilter::Clipboard),
             (&self.tab_fav, SourceFilter::Favorites),
+            (&self.tab_videos, SourceFilter::Videos),
         ] {
             if active == filter {
                 btn.add_css_class("active");
@@ -141,6 +171,8 @@ pub struct ActionBar {
     pub root: gtk::Box,
     title: gtk::Label,
     subtitle: gtk::Label,
+    pub play_btn: gtk::Button,
+    pub gif_btn: gtk::Button,
     pub copy_btn: gtk::Button,
     pub ocr_btn: gtk::Button,
     pub pin_btn: gtk::Button,
@@ -179,6 +211,16 @@ impl ActionBar {
         info.append(&title);
         info.append(&subtitle);
 
+        let play_btn = gtk::Button::with_label("Play [↵]");
+        play_btn.add_css_class("mocha-btn-accent");
+        play_btn.set_focusable(false);
+        play_btn.set_visible(false);
+
+        let gif_btn = gtk::Button::with_label("GIF [x]");
+        gif_btn.add_css_class("mocha-btn-green");
+        gif_btn.set_focusable(false);
+        gif_btn.set_visible(false);
+
         let copy_btn = gtk::Button::with_label("Copy [y]");
         copy_btn.add_css_class("mocha-btn-accent");
         copy_btn.set_focusable(false);
@@ -208,6 +250,8 @@ impl ActionBar {
         delete_btn.set_focusable(false);
 
         root.append(&info);
+        root.append(&play_btn);
+        root.append(&gif_btn);
         root.append(&copy_btn);
         root.append(&ocr_btn);
         root.append(&pin_btn);
@@ -220,6 +264,8 @@ impl ActionBar {
             root,
             title,
             subtitle,
+            play_btn,
+            gif_btn,
             copy_btn,
             ocr_btn,
             pin_btn,
@@ -234,22 +280,54 @@ impl ActionBar {
         match item {
             Some(item) => {
                 self.title.set_text(&item.label);
-                let sub = match item.saved_path() {
+                let sub = match item.file_path() {
                     Some(p) => format!("{} · {}", item.summary_line(), p.display()),
                     None => item.summary_line(),
                 };
                 self.subtitle.set_text(&sub);
-                self.copy_btn.set_sensitive(true);
-                self.ocr_btn.set_sensitive(true);
-                self.pin_btn.set_sensitive(true);
-                self.edit_btn.set_sensitive(true);
-                self.path_btn.set_sensitive(true);
-                self.save_btn.set_sensitive(item.is_clipboard());
-                self.delete_btn.set_sensitive(item.is_saved() || item.cliphist_id().is_some());
+
+                if item.is_video() {
+                    self.play_btn.set_visible(true);
+                    self.gif_btn.set_visible(true);
+                    self.ocr_btn.set_visible(false);
+                    self.pin_btn.set_visible(false);
+                    self.edit_btn.set_visible(false);
+                    self.save_btn.set_visible(false);
+                    self.copy_btn.set_label("Copy URI [y]");
+                    self.copy_btn.set_sensitive(true);
+                    self.play_btn.set_sensitive(true);
+                    self.gif_btn.set_sensitive(!item.is_gif_video());
+                    self.path_btn.set_sensitive(true);
+                    self.delete_btn.set_sensitive(true);
+                } else {
+                    self.play_btn.set_visible(false);
+                    self.gif_btn.set_visible(false);
+                    self.ocr_btn.set_visible(true);
+                    self.pin_btn.set_visible(true);
+                    self.edit_btn.set_visible(true);
+                    self.save_btn.set_visible(true);
+                    self.copy_btn.set_label("Copy [y]");
+                    self.copy_btn.set_sensitive(true);
+                    self.ocr_btn.set_sensitive(true);
+                    self.pin_btn.set_sensitive(true);
+                    self.edit_btn.set_sensitive(true);
+                    self.path_btn.set_sensitive(true);
+                    self.save_btn.set_sensitive(item.is_clipboard());
+                    self.delete_btn
+                        .set_sensitive(item.is_saved() || item.cliphist_id().is_some());
+                }
             }
             None => {
                 self.title.set_text("No item selected");
-                self.subtitle.set_text("Press [c] to capture or [r] to refresh");
+                self.subtitle
+                    .set_text("Press [c] to capture, [R] to record, or [r] to refresh");
+                self.play_btn.set_visible(false);
+                self.gif_btn.set_visible(false);
+                self.ocr_btn.set_visible(true);
+                self.pin_btn.set_visible(true);
+                self.edit_btn.set_visible(true);
+                self.save_btn.set_visible(true);
+                self.copy_btn.set_label("Copy [y]");
                 self.copy_btn.set_sensitive(false);
                 self.ocr_btn.set_sensitive(false);
                 self.pin_btn.set_sensitive(false);
@@ -450,9 +528,10 @@ pub fn build_help_overlay() -> gtk::Box {
             ("h / j / k / l", "Move grid cursor (or arrows)"),
             ("gg / G", "Jump to top / bottom"),
             ("Ctrl-d / Ctrl-u", "Half-page down / up"),
-            ("Enter / Space", "Open full-res Preview"),
-            ("y / Ctrl-c", "Copy image to top of clipboard"),
-            ("Y", "Copy image path(s) (marked batch)"),
+            ("Enter / Space", "Preview image / Play video"),
+            ("y / Ctrl-c", "Copy image or video URI"),
+            ("Y", "Copy path(s) (marked batch)"),
+            ("x", "Export video to GIF"),
             ("o", "OCR extract text to clipboard"),
             ("p", "Pin floating sticky overlay"),
             ("e", "Annotate externally (swappy)"),
@@ -468,10 +547,10 @@ pub fn build_help_overlay() -> gtk::Box {
     add_help_rows(
         &right,
         &[
-            ("1 / 2 / 3 / 4", "All / Saved / Clip / Starred"),
+            ("1 / 2 / 3 / 4 / 5", "All / Saved / Clip / ★ / Videos"),
             ("Tab / S-Tab", "Cycle source tabs"),
             ("/", "Live search filter"),
-            ("c", "Capture new region screenshot"),
+            ("c / R", "Capture shot / Record region"),
             ("S", "Choose capture sound"),
             ("r", "Refresh saved & clipboard"),
             ("Esc / q", "Clear marks/filter / hide"),

@@ -112,3 +112,26 @@ pub fn set_pin_position(window: &gtk::ApplicationWindow, x: i32, y: i32) {
         gtk_layer_set_margin(ptr, Edge::Top as c_int, y.max(0));
     }
 }
+
+/// Initialize `window` as a compact, non-focus-stealing top-right REC indicator pill (`tack-rec`).
+/// Pair with niri's `layer-rule { match namespace="^tack-rec$"; block-out-from "screen-capture"; }`.
+pub fn init_rec_hud(window: &gtk::ApplicationWindow, namespace: &str) -> bool {
+    if !is_supported() {
+        return false;
+    }
+    let ns = CString::new(namespace).unwrap_or_else(|_| CString::new("tack-rec").unwrap());
+    let ptr = window.as_ptr().cast::<c_void>();
+    unsafe {
+        gtk_layer_init_for_window(ptr);
+        gtk_layer_set_namespace(ptr, ns.as_ptr());
+        gtk_layer_set_layer(ptr, Layer::Overlay as c_int);
+        gtk_layer_set_anchor(ptr, Edge::Top as c_int, 1);
+        gtk_layer_set_anchor(ptr, Edge::Right as c_int, 1);
+        gtk_layer_set_margin(ptr, Edge::Top as c_int, 16);
+        gtk_layer_set_margin(ptr, Edge::Right as c_int, 16);
+        gtk_layer_set_exclusive_zone(ptr, -1);
+        gtk_layer_set_keyboard_mode(ptr, KeyboardMode::None as c_int);
+        gtk_layer_set_respect_close(ptr, 1);
+    }
+    true
+}

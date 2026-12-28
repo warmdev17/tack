@@ -117,7 +117,7 @@ fn find_focused_rect(node: &Value) -> Option<String> {
     None
 }
 
-fn detect_focused_output() -> Option<String> {
+pub fn detect_focused_output() -> Option<String> {
     if let Ok(out) = Command::new("niri")
         .args(["msg", "-j", "focused-output"])
         .output()
@@ -174,7 +174,7 @@ fn detect_focused_window_geometry() -> Option<String> {
     None
 }
 
-fn run_slurp() -> Result<Option<String>> {
+pub fn run_slurp() -> Result<Option<String>> {
     let output = Command::new("slurp")
         .args(slurp_args())
         .output()
@@ -434,19 +434,26 @@ pub fn send_capture_notification(
 
 pub fn run_notify_dispatch(args: &NotifyDispatchArgs, config: &Config) -> Result<()> {
     let mut cmd = Command::new("notify-send");
-    cmd.args(["-a", "tack", "-t", "4000"]);
+    cmd.args(["-a", "tack", "-t", "5000"]);
     if let Some(ref icon) = args.icon {
         cmd.arg("-i").arg(icon);
     }
-    if args.target.is_some() {
-        cmd.args([
-            "-A",
-            "default=Open in tack",
-            "-A",
-            "edit=Edit in swappy",
-            "-A",
-            "pin=Pin on screen",
-        ]);
+    if let Some(ref target) = args.target {
+        if args.video {
+            cmd.args(["-A", "default=Play in mpv", "-A", "gui=Open in tack"]);
+            if !target.to_ascii_lowercase().ends_with(".gif") {
+                cmd.args(["-A", "gif=Convert to GIF"]);
+            }
+        } else {
+            cmd.args([
+                "-A",
+                "default=Open in tack",
+                "-A",
+                "edit=Edit in swappy",
+                "-A",
+                "pin=Pin on screen",
+            ]);
+        }
     }
     cmd.args([&args.summary, &args.body])
         .stdin(Stdio::null())
@@ -460,6 +467,62 @@ pub fn run_notify_dispatch(args: &NotifyDispatchArgs, config: &Config) -> Result
     let Some(target) = args.target.as_deref() else {
         return Ok(());
     };
+
+    if args.video {
+        match chosen.as_str() {
+            "default" => {
+                if let Ok(resolved) = actions::resolve_item_or_path(config, target) {
+                    let path = match resolved {
+                        ResolvedTarget::Item(item) => item.file_path().map(Path::to_path_buf),
+                        ResolvedTarget::DirectFile(p) => Some(p),
+                    };
+                    if let Some(p) = path {
+                        let _ = actions::open_video_player(&p, config);
+                    }
+                }
+            }
+            "gui" => {
+                if !daemon::try_send(&DaemonCommand::Show {
+                    source: SourceFilter::Videos,
+                    select: Some(target.to_string()),
+                }) {
+                    spawn_detached_tack(&[
+                        "gui".to_string(),
+                        "--source".to_string(),
+                        "videos".to_string(),
+                        "--select".to_string(),
+                        target.to_string(),
+                    ]);
+                }
+            }
+            "gif" => {
+                if let Ok(resolved) = actions::resolve_item_or_path(config, target) {
+                    let item = match resolved {
+                        ResolvedTarget::Item(item) => Some(item),
+                        ResolvedTarget::DirectFile(p) => {
+                            crate::sources::videos::item_from_video_path(&p).ok()
+                        }
+                    };
+                    if let Some(item) = item
+                        && let Ok(gif_path) = actions::export_video_to_gif(&item, config)
+                    {
+                        let name = gif_path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("recording.gif");
+                        let _ = Command::new("notify-send")
+                            .args(["-a", "tack", "-t", "4000", "GIF ready", name])
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .spawn();
+                    }
+                }
+            }
+            _ => {}
+        }
+        return Ok(());
+    }
 
     match chosen.as_str() {
         "default" => {

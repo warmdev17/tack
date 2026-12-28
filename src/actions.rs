@@ -1,6 +1,6 @@
 use std::fs;
-use std::path::PathBuf;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
@@ -10,6 +10,7 @@ use crate::config::Config;
 use crate::model::{HistoryItem, ItemSource};
 use crate::sources::cliphist::delete_cliphist_entry;
 use crate::sources::saved::{item_from_saved_path, resolve_saved_id};
+use crate::sources::videos::{item_from_video_path, resolve_video_id};
 
 #[derive(Debug, Clone)]
 pub enum ResolvedTarget {
@@ -28,6 +29,16 @@ pub fn resolve_item_or_path(config: &Config, target: &str) -> Result<ResolvedTar
         return Ok(ResolvedTarget::Item(item_from_saved_path(&path)?));
     }
 
+    if target.starts_with("video:") {
+        let Some(path) = resolve_video_id(&config.record_dir, target) else {
+            bail!(
+                "recording `{target}` not found in {}",
+                config.record_dir.display()
+            );
+        };
+        return Ok(ResolvedTarget::Item(item_from_video_path(&path)?));
+    }
+
     if let Some(raw_id) = target.strip_prefix("clip:") {
         if raw_id == "live" {
             return Ok(ResolvedTarget::Item(HistoryItem {
@@ -42,6 +53,7 @@ pub fn resolve_item_or_path(config: &Config, target: &str) -> Result<ResolvedTar
                 dimensions: None,
                 timestamp: None,
                 also_in_clipboard: None,
+                duration_secs: None,
             }));
         }
         let clip_id: u64 = raw_id
@@ -59,6 +71,7 @@ pub fn resolve_item_or_path(config: &Config, target: &str) -> Result<ResolvedTar
             dimensions: None,
             timestamp: None,
             also_in_clipboard: None,
+            duration_secs: None,
         }));
     }
 
@@ -75,6 +88,7 @@ pub fn resolve_item_or_path(config: &Config, target: &str) -> Result<ResolvedTar
             dimensions: None,
             timestamp: None,
             also_in_clipboard: None,
+            duration_secs: None,
         }));
     }
 
@@ -88,6 +102,11 @@ pub fn resolve_item_or_path(config: &Config, target: &str) -> Result<ResolvedTar
         return Ok(ResolvedTarget::Item(item_from_saved_path(&in_save_dir)?));
     }
 
+    let in_record_dir = config.record_dir.join(target);
+    if in_record_dir.is_file() {
+        return Ok(ResolvedTarget::Item(item_from_video_path(&in_record_dir)?));
+    }
+
     bail!("target `{target}` is neither a known item ID nor an existing file");
 }
 
@@ -96,6 +115,10 @@ pub fn load_item_bytes(item: &HistoryItem) -> Result<Vec<u8>> {
 }
 
 pub fn copy_item(item: &HistoryItem) -> Result<String> {
+    if let Some(path) = item.video_path() {
+        clipboard::copy_file_uri(path)?;
+        return Ok(format!("Copied file URI for {}", item.label));
+    }
     let bytes = load_item_bytes(item)?;
     let mime = clipboard::copy_image_bytes(&bytes)?;
     Ok(format!("Copied {} ({mime}) to clipboard", item.label))
@@ -200,9 +223,64 @@ pub fn save_clip_item(
     Ok(dest)
 }
 
+pub fn open_video_player(path: &Path, config: &Config) -> Result<()> {
+    let player = config.video_player.trim();
+    let program = if player.is_empty() { "mpv" } else { player };
+
+    let mut cmd = Command::new(program);
+    if program == "mpv" || program.ends_with("/mpv") {
+        cmd.arg("--loop-file=inf");
+    }
+    cmd.arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    if cmd.spawn().is_ok() {
+        return Ok(());
+    }
+    Command::new("xdg-open")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("failed opening video with `{program}` or `xdg-open`"))?;
+    Ok(())
+}
+
+pub fn export_video_to_gif(item: &HistoryItem, config: &Config) -> Result<PathBuf> {
+    let Some(input) = item.video_path() else {
+        bail!("selected item is not a video");
+    };
+    if item.is_gif_video() {
+        return Ok(input.to_path_buf());
+    }
+    let stem = input
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("recording");
+    let parent = input.parent().unwrap_or(&config.record_dir);
+    let mut output = parent.join(format!("{stem}.gif"));
+    if output.exists() {
+        for idx in 1..1000 {
+            let candidate = parent.join(format!("{stem}-{idx}.gif"));
+            if !candidate.exists() {
+                output = candidate;
+                break;
+            }
+        }
+    }
+    crate::record::convert_video_to_gif(input, &output, config.gif_fps, config.gif_max_width)?;
+    if config.record_copy_to_clipboard {
+        let _ = clipboard::copy_file_uri(&output);
+    }
+    Ok(output)
+}
+
 pub fn delete_item(item: &HistoryItem, config: &Config, permanent: bool) -> Result<()> {
     match &item.source {
-        ItemSource::Saved { path, .. } => {
+        ItemSource::Saved { path, .. } | ItemSource::Video { path, .. } => {
             if config.delete_to_trash && !permanent {
                 trash::delete(path)
                     .with_context(|| format!("failed moving {} to trash", path.display()))?;
@@ -271,6 +349,7 @@ mod tests {
             dimensions: None,
             timestamp: Some(10),
             also_in_clipboard: None,
+            duration_secs: None,
         };
         let cfg = Config {
             save_dir: dir.path().join("nested_out"),

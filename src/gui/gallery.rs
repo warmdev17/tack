@@ -78,7 +78,11 @@ fn bind_card_to_item(bound: &BoundCard, slot_idx: usize, item: &HistoryItem, ctx
     bound.badge.remove_css_class("badge-saved");
     bound.badge.remove_css_class("badge-clip");
     bound.badge.remove_css_class("badge-both");
-    if item.is_saved_and_clipped() {
+    bound.badge.remove_css_class("badge-video");
+    if item.is_video() {
+        bound.badge.set_text(item.source_badge());
+        bound.badge.add_css_class("badge-video");
+    } else if item.is_saved_and_clipped() {
         bound.badge.set_text("SAVED · CLIP");
         bound.badge.add_css_class("badge-both");
     } else if item.is_saved() {

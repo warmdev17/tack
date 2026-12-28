@@ -24,6 +24,8 @@ pub enum DaemonCommand {
     Pin {
         target: String,
     },
+    RecHudShow,
+    RecHudHide,
     Ping,
     Quit,
 }

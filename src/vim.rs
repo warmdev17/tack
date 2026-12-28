@@ -89,6 +89,8 @@ pub enum VimAction {
     CancelDeleteAction,
     Refresh,
     CaptureRegion,
+    RecordRegion,
+    ExportGif,
     ToggleHelp,
     OpenSoundPicker,
     CloseSoundPicker,
@@ -299,6 +301,7 @@ impl VimState {
             LogicalKey::Char('2') => VimAction::SwitchSource(SourceFilter::Saved),
             LogicalKey::Char('3') => VimAction::SwitchSource(SourceFilter::Clipboard),
             LogicalKey::Char('4') => VimAction::SwitchSource(SourceFilter::Favorites),
+            LogicalKey::Char('5') => VimAction::SwitchSource(SourceFilter::Videos),
             LogicalKey::Char('o') => {
                 if ctx.count > 0 {
                     VimAction::OcrSelected
@@ -368,6 +371,14 @@ impl VimState {
             }
             LogicalKey::Char('r') => VimAction::Refresh,
             LogicalKey::Char('c') => VimAction::CaptureRegion,
+            LogicalKey::Char('R') => VimAction::RecordRegion,
+            LogicalKey::Char('x') => {
+                if ctx.count > 0 {
+                    VimAction::ExportGif
+                } else {
+                    VimAction::None
+                }
+            }
             LogicalKey::Char('S') => {
                 self.pre_sound_mode = VimMode::Normal;
                 self.set_mode(VimMode::SoundPicker);
@@ -534,6 +545,12 @@ mod tests {
             fsm.handle_key(ch('4'), ctx(0)),
             VimAction::SwitchSource(SourceFilter::Favorites)
         );
+        assert_eq!(
+            fsm.handle_key(ch('5'), ctx(0)),
+            VimAction::SwitchSource(SourceFilter::Videos)
+        );
+        assert_eq!(fsm.handle_key(ch('R'), ctx(0)), VimAction::RecordRegion);
+        assert_eq!(fsm.handle_key(ch('x'), ctx(0)), VimAction::ExportGif);
         assert_eq!(fsm.handle_key(ch('o'), ctx(0)), VimAction::OcrSelected);
         assert_eq!(fsm.handle_key(ch('p'), ctx(0)), VimAction::PinSelected);
         assert_eq!(fsm.handle_key(ch('e'), ctx(0)), VimAction::EditExternal);

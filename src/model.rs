@@ -18,6 +18,11 @@ pub enum ItemSource {
         cliphist_id: Option<u64>,
         live_mime: Option<String>,
     },
+    Video {
+        path: PathBuf,
+        #[serde(skip_serializing)]
+        mtime: SystemTime,
+    },
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize)]
@@ -25,6 +30,7 @@ pub enum ItemSource {
 pub enum SourceKind {
     Saved,
     Clipboard,
+    Video,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -38,6 +44,8 @@ pub struct HistoryItem {
     pub timestamp: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub also_in_clipboard: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<u64>,
 }
 
 impl HistoryItem {
@@ -45,6 +53,7 @@ impl HistoryItem {
         match &self.source {
             ItemSource::Saved { .. } => SourceKind::Saved,
             ItemSource::Clipboard { .. } => SourceKind::Clipboard,
+            ItemSource::Video { .. } => SourceKind::Video,
         }
     }
 
@@ -55,6 +64,17 @@ impl HistoryItem {
         match self.source_kind() {
             SourceKind::Saved => "SAVED",
             SourceKind::Clipboard => "CLIP",
+            SourceKind::Video => {
+                if self
+                    .format
+                    .as_deref()
+                    .is_some_and(|f| f.eq_ignore_ascii_case("gif"))
+                {
+                    "GIF"
+                } else {
+                    "VIDEO"
+                }
+            }
         }
     }
 
@@ -70,9 +90,35 @@ impl HistoryItem {
         matches!(self.source, ItemSource::Clipboard { .. })
     }
 
+    pub fn is_video(&self) -> bool {
+        matches!(self.source, ItemSource::Video { .. })
+    }
+
+    pub fn is_gif_video(&self) -> bool {
+        self.is_video()
+            && self
+                .format
+                .as_deref()
+                .is_some_and(|f| f.eq_ignore_ascii_case("gif"))
+    }
+
     pub fn saved_path(&self) -> Option<&Path> {
         match &self.source {
             ItemSource::Saved { path, .. } => Some(path.as_path()),
+            ItemSource::Clipboard { .. } | ItemSource::Video { .. } => None,
+        }
+    }
+
+    pub fn video_path(&self) -> Option<&Path> {
+        match &self.source {
+            ItemSource::Video { path, .. } => Some(path.as_path()),
+            ItemSource::Saved { .. } | ItemSource::Clipboard { .. } => None,
+        }
+    }
+
+    pub fn file_path(&self) -> Option<&Path> {
+        match &self.source {
+            ItemSource::Saved { path, .. } | ItemSource::Video { path, .. } => Some(path.as_path()),
             ItemSource::Clipboard { .. } => None,
         }
     }
@@ -80,12 +126,15 @@ impl HistoryItem {
     pub fn cliphist_id(&self) -> Option<u64> {
         match &self.source {
             ItemSource::Clipboard { cliphist_id, .. } => *cliphist_id,
-            ItemSource::Saved { .. } => None,
+            ItemSource::Saved { .. } | ItemSource::Video { .. } => None,
         }
     }
 
     pub fn summary_line(&self) -> String {
         let mut parts = Vec::new();
+        if let Some(secs) = self.duration_secs {
+            parts.push(crate::record::format_elapsed(secs));
+        }
         if let Some((w, h)) = self.dimensions {
             parts.push(format!("{w}x{h}"));
         } else if let Some(fmt) = &self.format {
@@ -100,7 +149,7 @@ impl HistoryItem {
 
     pub fn mtime_nanos(&self) -> u128 {
         match &self.source {
-            ItemSource::Saved { mtime, .. } => mtime
+            ItemSource::Saved { mtime, .. } | ItemSource::Video { mtime, .. } => mtime
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_nanos())
                 .unwrap_or(0),
@@ -267,10 +316,11 @@ pub fn filter_items_with_favorites(
     items
         .iter()
         .filter(|item| match source {
-            SourceFilter::All => true,
+            SourceFilter::All => !item.is_video(),
             SourceFilter::Saved => item.is_saved(),
             SourceFilter::Clipboard => item.is_clipboard(),
             SourceFilter::Favorites => favorites.contains(&item.id),
+            SourceFilter::Videos => item.is_video(),
         })
         .filter(|item| {
             if tokens.is_empty() {
@@ -320,6 +370,7 @@ mod tests {
             dimensions: Some(dims),
             timestamp: None,
             also_in_clipboard: None,
+            duration_secs: None,
         }
     }
 
@@ -336,6 +387,24 @@ mod tests {
             dimensions: None,
             timestamp: Some(secs as i64),
             also_in_clipboard: None,
+            duration_secs: None,
+        }
+    }
+
+    fn make_video(name: &str, ext: &str, secs: u64) -> HistoryItem {
+        HistoryItem {
+            id: format!("video:{name}"),
+            source: ItemSource::Video {
+                path: PathBuf::from(format!("/tmp/{name}")),
+                mtime: UNIX_EPOCH + Duration::from_secs(secs),
+            },
+            label: name.to_string(),
+            size_bytes: Some(2 * 1024 * 1024),
+            format: Some(ext.to_string()),
+            dimensions: None,
+            timestamp: Some(secs as i64),
+            also_in_clipboard: None,
+            duration_secs: None,
         }
     }
 
@@ -452,5 +521,27 @@ mod tests {
             filter_items_with_favorites(&items, SourceFilter::All, "star", &favs);
         assert_eq!(by_star_query.len(), 1);
         assert_eq!(by_star_query[0].id, "file:fav.png");
+    }
+
+    #[test]
+    fn filter_items_separates_videos_from_all_and_badges_gif() {
+        let items = vec![
+            make_saved("shot.png", 10),
+            make_clip(5, (800, 600)),
+            make_video("rec.mp4", "mp4", 20),
+            make_video("demo.gif", "gif", 30),
+        ];
+
+        assert_eq!(filter_items(&items, SourceFilter::All, "").len(), 2);
+        let vids = filter_items(&items, SourceFilter::Videos, "");
+        assert_eq!(vids.len(), 2);
+        assert_eq!(vids[0].source_badge(), "VIDEO");
+        assert_eq!(vids[1].source_badge(), "GIF");
+
+        let mut favs = BTreeSet::new();
+        favs.insert("video:rec.mp4".to_string());
+        let fav_items = filter_items_with_favorites(&items, SourceFilter::Favorites, "", &favs);
+        assert_eq!(fav_items.len(), 1);
+        assert_eq!(fav_items[0].id, "video:rec.mp4");
     }
 }

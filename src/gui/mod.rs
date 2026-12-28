@@ -2,6 +2,7 @@ pub mod gallery;
 pub mod layer_shell;
 pub mod pin;
 pub mod preview;
+pub mod rec_hud;
 pub mod theme;
 pub mod widgets;
 pub mod worker;
@@ -19,7 +20,10 @@ use gtk::{gdk, gio, glib};
 use crate::actions::{self, ResolvedTarget};
 use crate::cache::CacheManager;
 use crate::capture::{self, CaptureOutcome};
-use crate::cli::{BackendChoice, CaptureArgs, CaptureMode, SourceFilter};
+use crate::cli::{
+    BackendChoice, CaptureArgs, CaptureMode, RecordFormat, RecordMode, RecordStartArgs,
+    SourceFilter,
+};
 use crate::config::Config;
 use crate::daemon::{self, DaemonCommand};
 use crate::favorites::FavoritesStore;
@@ -31,8 +35,11 @@ use crate::gui::widgets::{
 use crate::gui::worker::{ThumbWorker, WorkResult};
 use crate::model::{HistoryItem, filter_items_with_favorites};
 use crate::ocr;
+use crate::record::{self, RecordStartOutcome};
 use crate::sound::{self, PreviewPlayer, SoundChoice, SoundSpec};
-use crate::sources::{load_clipboard_items, merge_items_for_config, saved::scan_saved_dir};
+use crate::sources::{
+    load_clipboard_items, merge_items_for_config, saved::scan_saved_dir, videos::scan_video_dir,
+};
 use crate::vim::{GridContext, KeyInput, LogicalKey, VimAction, VimMode, VimState};
 
 struct AppController {
@@ -58,11 +65,13 @@ struct AppController {
     search_query: RefCell<String>,
     saved_items: RefCell<Vec<HistoryItem>>,
     clip_items: RefCell<Vec<HistoryItem>>,
+    video_items: RefCell<Vec<HistoryItem>>,
     all_items: RefCell<Vec<HistoryItem>>,
     filtered_items: RefCell<Vec<HistoryItem>>,
     favorites: RefCell<FavoritesStore>,
     favorite_ids: Rc<RefCell<BTreeSet<String>>>,
     marked_ids: Rc<RefCell<HashSet<String>>>,
+    rec_hud: RefCell<Option<gtk::ApplicationWindow>>,
 }
 
 impl AppController {
@@ -98,19 +107,26 @@ impl AppController {
         self.worker.bump_generation();
         let cfg = self.config.borrow().clone();
         let save_dir = cfg.save_dir.clone();
-        let (saved, clip) = std::thread::scope(|scope| {
+        let record_dir = cfg.record_dir.clone();
+        let (saved, clip, videos) = std::thread::scope(|scope| {
             let s = scope.spawn(|| scan_saved_dir(&save_dir).unwrap_or_default());
             let c = scope.spawn(|| load_clipboard_items().unwrap_or_default());
+            let v = scope.spawn(|| scan_video_dir(&record_dir).unwrap_or_default());
             (
                 s.join().unwrap_or_default(),
                 c.join().unwrap_or_default(),
+                v.join().unwrap_or_default(),
             )
         });
-        let merged = merge_items_for_config(saved.clone(), clip.clone(), &cfg);
+        let mut combined = merge_items_for_config(saved.clone(), clip.clone(), &cfg);
+        combined.extend(videos.clone());
 
         *self.saved_items.borrow_mut() = saved;
         *self.clip_items.borrow_mut() = clip;
-        *self.all_items.borrow_mut() = merged;
+        *self.video_items.borrow_mut() = videos;
+        *self.all_items.borrow_mut() = combined;
+        self.top_bar
+            .set_recording_state(record::load_active_recording().is_some());
 
         self.apply_filter_and_source(select_id);
     }
@@ -123,29 +139,36 @@ impl AppController {
         }
         let cfg = self.config.borrow().clone();
         let save_dir = cfg.save_dir.clone();
+        let record_dir = cfg.record_dir.clone();
 
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
-            let (saved, clip) = std::thread::scope(|scope| {
+            let (saved, clip, videos) = std::thread::scope(|scope| {
                 let s = scope.spawn(|| scan_saved_dir(&save_dir).unwrap_or_default());
                 let c = scope.spawn(|| load_clipboard_items().unwrap_or_default());
+                let v = scope.spawn(|| scan_video_dir(&record_dir).unwrap_or_default());
                 (
                     s.join().unwrap_or_default(),
                     c.join().unwrap_or_default(),
+                    v.join().unwrap_or_default(),
                 )
             });
-            let merged = merge_items_for_config(saved.clone(), clip.clone(), &cfg);
-            let _ = tx.send_blocking((saved, clip, merged));
+            let mut combined = merge_items_for_config(saved.clone(), clip.clone(), &cfg);
+            combined.extend(videos.clone());
+            let _ = tx.send_blocking((saved, clip, videos, combined));
         });
 
         let this = Rc::clone(self);
         glib::MainContext::default().spawn_local(async move {
-            let Ok((saved, clip, merged)) = rx.recv().await else {
+            let Ok((saved, clip, videos, combined)) = rx.recv().await else {
                 return;
             };
             *this.saved_items.borrow_mut() = saved;
             *this.clip_items.borrow_mut() = clip;
-            *this.all_items.borrow_mut() = merged;
+            *this.video_items.borrow_mut() = videos;
+            *this.all_items.borrow_mut() = combined;
+            this.top_bar
+                .set_recording_state(record::load_active_recording().is_some());
             this.apply_filter_and_source(select_id.as_deref());
             if show_loading {
                 this.status_line.clear_toast();
@@ -155,9 +178,15 @@ impl AppController {
 
     fn update_tab_counts(&self) {
         let active_source = self.active_source.get();
-        let all_count = self.all_items.borrow().len();
+        let all_count = self
+            .all_items
+            .borrow()
+            .iter()
+            .filter(|i| !i.is_video())
+            .count();
         let saved_count = self.saved_items.borrow().len();
         let clip_count = self.clip_items.borrow().len();
+        let video_count = self.video_items.borrow().len();
         let fav_count = {
             let favs = self.favorite_ids.borrow();
             self.all_items
@@ -166,8 +195,14 @@ impl AppController {
                 .filter(|item| favs.contains(&item.id))
                 .count()
         };
-        self.top_bar
-            .update_tabs(active_source, all_count, saved_count, clip_count, fav_count);
+        self.top_bar.update_tabs(
+            active_source,
+            all_count,
+            saved_count,
+            clip_count,
+            fav_count,
+            video_count,
+        );
     }
 
     fn apply_filter_and_source(&self, preserve_id: Option<&str>) {
@@ -211,6 +246,24 @@ impl AppController {
         let Some(item) = self.gallery.selected_item() else {
             return;
         };
+        if let Some(path) = item.video_path() {
+            let cfg = self.config.borrow().clone();
+            match actions::open_video_player(path, &cfg) {
+                Ok(()) => {
+                    if self.daemon_mode {
+                        self.quit_or_hide();
+                    } else {
+                        self.status_line
+                            .show_toast(&format!("Playing {}", item.label), ToastKind::Ok);
+                    }
+                }
+                Err(err) => {
+                    self.status_line
+                        .show_toast(&format!("Play failed: {err}"), ToastKind::Err);
+                }
+            }
+            return;
+        }
         self.vim.borrow_mut().set_mode(VimMode::Preview);
         self.status_line.set_mode(VimMode::Preview);
         self.preview.show_loading(&item);
@@ -316,6 +369,11 @@ impl AppController {
         let Some(item) = self.gallery.selected_item() else {
             return;
         };
+        if item.is_video() {
+            self.status_line
+                .show_toast("OCR is only available for images", ToastKind::Warn);
+            return;
+        }
         let lang = self.config.borrow().ocr_lang.clone();
         self.status_line
             .show_toast(&format!("Running OCR ({lang})..."), ToastKind::Ok);
@@ -360,6 +418,11 @@ impl AppController {
         let Some(item) = self.gallery.selected_item() else {
             return;
         };
+        if item.is_video() {
+            self.status_line
+                .show_toast("Pin is only available for images", ToastKind::Warn);
+            return;
+        }
         let label = item.label.clone();
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
@@ -394,6 +457,11 @@ impl AppController {
         let Some(item) = self.gallery.selected_item() else {
             return;
         };
+        if item.is_video() {
+            self.status_line
+                .show_toast("Annotation editor is only available for images", ToastKind::Warn);
+            return;
+        }
         let cfg = self.config.borrow().clone();
         let cache = self.cache.clone();
         self.window.set_visible(false);
@@ -662,16 +730,169 @@ impl AppController {
         }
     }
 
+    fn export_selected_gif(self: &Rc<Self>) {
+        let Some(item) = self.gallery.selected_item() else {
+            return;
+        };
+        if !item.is_video() {
+            self.status_line
+                .show_toast("Select a video in [5] Videos to export GIF", ToastKind::Warn);
+            return;
+        }
+        if item.is_gif_video() {
+            self.status_line
+                .show_toast("Already a GIF file", ToastKind::Warn);
+            return;
+        }
+        let cfg = self.config.borrow().clone();
+        self.status_line
+            .show_toast("Converting to GIF...", ToastKind::Ok);
+
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let res = actions::export_video_to_gif(&item, &cfg);
+            let _ = tx.send_blocking(res);
+        });
+
+        let this = Rc::clone(self);
+        glib::MainContext::default().spawn_local(async move {
+            match rx.recv().await {
+                Ok(Ok(gif_path)) => {
+                    let select_id = gif_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| format!("video:{n}"));
+                    this.active_source.set(SourceFilter::Videos);
+                    this.reload_sources_async(select_id, false);
+                    this.status_line
+                        .show_toast(&format!("GIF saved: {}", gif_path.display()), ToastKind::Ok);
+                }
+                Ok(Err(err)) => {
+                    this.status_line
+                        .show_toast(&format!("GIF export failed: {err}"), ToastKind::Err);
+                }
+                Err(err) => {
+                    this.status_line
+                        .show_toast(&format!("GIF error: {err}"), ToastKind::Err);
+                }
+            }
+        });
+    }
+
+    fn toggle_record_from_gui(self: &Rc<Self>) {
+        if record::load_active_recording().is_some() {
+            let cfg = self.config.borrow().clone();
+            self.status_line
+                .show_toast("Stopping recording...", ToastKind::Ok);
+            let (tx, rx) = async_channel::bounded(1);
+            std::thread::spawn(move || {
+                let res = record::stop_recording(&cfg, true, true);
+                let _ = tx.send_blocking(res);
+            });
+            let this = Rc::clone(self);
+            glib::MainContext::default().spawn_local(async move {
+                match rx.recv().await {
+                    Ok(Ok(Some(done))) => {
+                        let select_id = done
+                            .output_path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .map(|n| format!("video:{n}"));
+                        this.active_source.set(SourceFilter::Videos);
+                        this.top_bar.set_recording_state(false);
+                        this.reload_sources_async(select_id, false);
+                        this.status_line.show_toast(
+                            &format!("Saved {}", done.output_path.display()),
+                            ToastKind::Ok,
+                        );
+                    }
+                    Ok(Ok(None)) => {
+                        this.top_bar.set_recording_state(false);
+                    }
+                    Ok(Err(err)) => {
+                        this.status_line
+                            .show_toast(&format!("Stop failed: {err}"), ToastKind::Err);
+                    }
+                    Err(err) => {
+                        this.status_line
+                            .show_toast(&format!("Stop error: {err}"), ToastKind::Err);
+                    }
+                }
+            });
+            return;
+        }
+
+        self.window.set_visible(false);
+        let this = Rc::clone(self);
+        glib::timeout_add_local_once(Duration::from_millis(140), move || {
+            let cfg = this.config.borrow().clone();
+            let (tx, rx) = async_channel::bounded(1);
+            std::thread::spawn(move || {
+                let args = RecordStartArgs::default();
+                let res =
+                    record::start_recording(&cfg, RecordMode::Region, RecordFormat::Mp4, &args);
+                let _ = tx.send_blocking(res);
+            });
+
+            let this_done = Rc::clone(&this);
+            glib::MainContext::default().spawn_local(async move {
+                match rx.recv().await {
+                    Ok(Ok(RecordStartOutcome::Started(_))) => {
+                        this_done.top_bar.set_recording_state(true);
+                        if !this_done.daemon_mode {
+                            this_done.window.close();
+                        }
+                    }
+                    Ok(Ok(RecordStartOutcome::Stopped(done))) => {
+                        this_done.top_bar.set_recording_state(false);
+                        this_done.window.set_visible(true);
+                        this_done.window.present();
+                        let select_id = done
+                            .output_path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .map(|n| format!("video:{n}"));
+                        this_done.active_source.set(SourceFilter::Videos);
+                        this_done.reload_sources_async(select_id, false);
+                    }
+                    Ok(Ok(RecordStartOutcome::Cancelled)) => {
+                        this_done.window.set_visible(true);
+                        this_done.window.present();
+                        this_done
+                            .status_line
+                            .show_toast("Recording cancelled", ToastKind::Warn);
+                    }
+                    Ok(Err(err)) => {
+                        this_done.window.set_visible(true);
+                        this_done.window.present();
+                        this_done
+                            .status_line
+                            .show_toast(&format!("Record failed: {err}"), ToastKind::Err);
+                    }
+                    Err(err) => {
+                        this_done.window.set_visible(true);
+                        this_done.window.present();
+                        this_done
+                            .status_line
+                            .show_toast(&format!("Record error: {err}"), ToastKind::Err);
+                    }
+                }
+            });
+        });
+    }
+
     fn cycle_source(&self, delta: i32) {
         let next = match (self.active_source.get(), delta >= 0) {
             (SourceFilter::All, true) => SourceFilter::Saved,
             (SourceFilter::Saved, true) => SourceFilter::Clipboard,
             (SourceFilter::Clipboard, true) => SourceFilter::Favorites,
-            (SourceFilter::Favorites, true) => SourceFilter::All,
-            (SourceFilter::All, false) => SourceFilter::Favorites,
+            (SourceFilter::Favorites, true) => SourceFilter::Videos,
+            (SourceFilter::Videos, true) => SourceFilter::All,
+            (SourceFilter::All, false) => SourceFilter::Videos,
             (SourceFilter::Saved, false) => SourceFilter::All,
             (SourceFilter::Clipboard, false) => SourceFilter::Saved,
             (SourceFilter::Favorites, false) => SourceFilter::Clipboard,
+            (SourceFilter::Videos, false) => SourceFilter::Favorites,
         };
         self.switch_source(next);
     }
@@ -922,6 +1143,8 @@ impl AppController {
                 self.status_line.show_toast("Refreshed", ToastKind::Ok);
             }
             VimAction::CaptureRegion => self.capture_region_from_gui(),
+            VimAction::RecordRegion => self.toggle_record_from_gui(),
+            VimAction::ExportGif => self.export_selected_gif(),
             VimAction::ToggleHelp => self.toggle_help(),
             VimAction::OpenSoundPicker => self.open_sound_picker(),
             VimAction::CloseSoundPicker => self.close_sound_picker(),
@@ -1135,11 +1358,13 @@ fn build_window(
         search_query: RefCell::new(String::new()),
         saved_items: RefCell::new(Vec::new()),
         clip_items: RefCell::new(Vec::new()),
+        video_items: RefCell::new(Vec::new()),
         all_items: RefCell::new(Vec::new()),
         filtered_items: RefCell::new(Vec::new()),
         favorites: RefCell::new(favorites_store),
         favorite_ids,
         marked_ids,
+        rec_hud: RefCell::new(None),
     });
     *controller_slot.borrow_mut() = Some(Rc::clone(&ctrl));
 
@@ -1162,6 +1387,10 @@ fn build_window(
             .tab_fav
             .connect_clicked(move |_| c.switch_source(SourceFilter::Favorites));
         let c = Rc::clone(&ctrl);
+        top_bar
+            .tab_videos
+            .connect_clicked(move |_| c.switch_source(SourceFilter::Videos));
+        let c = Rc::clone(&ctrl);
         top_bar.sound_btn.connect_clicked(move |_| {
             let ctx = c.grid_context();
             let act = c.vim.borrow_mut().handle_key(
@@ -1174,6 +1403,10 @@ fn build_window(
             );
             c.dispatch_vim_action(act);
         });
+        let c = Rc::clone(&ctrl);
+        top_bar
+            .record_btn
+            .connect_clicked(move |_| c.toggle_record_from_gui());
         let c = Rc::clone(&ctrl);
         top_bar
             .capture_btn
@@ -1199,6 +1432,14 @@ fn build_window(
             c.apply_filter_and_source(None);
         });
 
+        let c = Rc::clone(&ctrl);
+        action_bar
+            .play_btn
+            .connect_clicked(move |_| c.open_preview(c.gallery.selected_index()));
+        let c = Rc::clone(&ctrl);
+        action_bar
+            .gif_btn
+            .connect_clicked(move |_| c.export_selected_gif());
         let c = Rc::clone(&ctrl);
         action_bar
             .copy_btn
@@ -1428,6 +1669,8 @@ fn build_window(
                                 c.quit_or_hide();
                             } else {
                                 c.active_source.set(source);
+                                c.top_bar
+                                    .set_recording_state(record::load_active_recording().is_some());
                                 c.window.set_visible(true);
                                 c.window.present();
                                 c.gallery.grid.grab_focus();
@@ -1436,6 +1679,8 @@ fn build_window(
                         }
                         DaemonCommand::Show { source, select } => {
                             c.active_source.set(source);
+                            c.top_bar
+                                .set_recording_state(record::load_active_recording().is_some());
                             c.window.set_visible(true);
                             c.window.present();
                             c.gallery.grid.grab_focus();
@@ -1443,6 +1688,15 @@ fn build_window(
                         }
                         DaemonCommand::Hide => {
                             c.quit_or_hide();
+                        }
+                        DaemonCommand::RecHudShow => {
+                            let cfg = c.config.borrow().clone();
+                            c.top_bar.set_recording_state(true);
+                            rec_hud::open_or_show_rec_hud(&c.app, &cfg, &c.rec_hud);
+                        }
+                        DaemonCommand::RecHudHide => {
+                            c.top_bar.set_recording_state(false);
+                            rec_hud::hide_rec_hud(&c.rec_hud);
                         }
                         DaemonCommand::Pin { target } => {
                             let cfg = c.config.borrow().clone();

@@ -58,6 +58,8 @@ pub enum Command {
         /// Item ID (e.g. file:..., clip:123) or image file path
         target: String,
     },
+    /// Record screen or region to MP4 (H.264 VAAPI/libx264) or GIF
+    Record(RecordArgs),
     /// Internal detached helper to dispatch clickable desktop notifications
     #[command(hide = true)]
     NotifyDispatch(NotifyDispatchArgs),
@@ -218,6 +220,131 @@ pub struct NotifyDispatchArgs {
     pub target: Option<String>,
     #[arg(long)]
     pub ocr_text: Option<String>,
+    /// Dispatch video-specific notification actions (play, open in tack, convert to GIF)
+    #[arg(long)]
+    pub video: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct RecordArgs {
+    #[command(subcommand)]
+    pub action: Option<RecordAction>,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum RecordAction {
+    /// Record a selected region (toggles off if already recording)
+    Region(RecordStartArgs),
+    /// Record the focused screen/monitor (toggles off if already recording)
+    Screen(RecordStartArgs),
+    /// Record a selected region directly to GIF (toggles off if already recording)
+    Gif(RecordStartArgs),
+    /// Toggle recording on or off
+    Toggle(RecordToggleArgs),
+    /// Stop the active recording
+    Stop(RecordStopArgs),
+    /// Show active recording status (plain text or Waybar JSON)
+    Status(RecordStatusArgs),
+    /// Convert an existing video file or video:<name> ID to GIF
+    ToGif(ToGifArgs),
+    /// Internal standalone floating REC indicator HUD
+    #[command(hide = true)]
+    Hud,
+}
+
+#[derive(Args, Debug, Clone, Default)]
+pub struct RecordStartArgs {
+    /// Explicit destination file path
+    #[arg(short, long)]
+    pub output: Option<PathBuf>,
+    /// Audio capture mode override
+    #[arg(long, value_enum)]
+    pub audio: Option<AudioMode>,
+    /// Output framerate override
+    #[arg(long)]
+    pub fps: Option<u32>,
+    /// Wait N seconds before starting selection/recording
+    #[arg(long, default_value_t = 0)]
+    pub delay: u64,
+    /// Disable desktop notification when finished
+    #[arg(long)]
+    pub no_notify: bool,
+    /// Do not copy the finished file URI to clipboard
+    #[arg(long)]
+    pub no_copy: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct RecordToggleArgs {
+    /// Recording mode when starting a new recording
+    #[arg(value_enum, default_value_t = RecordMode::Region)]
+    pub mode: RecordMode,
+    /// Output format when starting a new recording
+    #[arg(long, value_enum, default_value_t = RecordFormat::Mp4)]
+    pub format: RecordFormat,
+    #[command(flatten)]
+    pub start: RecordStartArgs,
+}
+
+#[derive(Args, Debug, Clone, Default)]
+pub struct RecordStopArgs {
+    /// Do not copy the finished file URI to clipboard
+    #[arg(long)]
+    pub no_copy: bool,
+    /// Disable desktop notification when finished
+    #[arg(long)]
+    pub no_notify: bool,
+}
+
+#[derive(Args, Debug, Clone, Default)]
+pub struct RecordStatusArgs {
+    /// Output single-line JSON formatted for Waybar custom modules
+    #[arg(long)]
+    pub waybar: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct ToGifArgs {
+    /// Video item ID (video:...) or file path
+    pub target: String,
+    /// Explicit output GIF path
+    #[arg(short, long)]
+    pub output: Option<PathBuf>,
+    /// GIF framerate override
+    #[arg(long)]
+    pub fps: Option<u32>,
+    /// Maximum GIF width in pixels
+    #[arg(long)]
+    pub width: Option<u32>,
+    /// Do not copy the generated GIF file URI to clipboard
+    #[arg(long)]
+    pub no_copy: bool,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RecordMode {
+    #[default]
+    Region,
+    Screen,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RecordFormat {
+    #[default]
+    Mp4,
+    Gif,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AudioMode {
+    #[default]
+    None,
+    System,
+    Mic,
+    Both,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum, Serialize, Deserialize, Default)]
@@ -228,6 +355,7 @@ pub enum SourceFilter {
     Saved,
     Clipboard,
     Favorites,
+    Videos,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum, Serialize, Deserialize, Default)]
@@ -449,6 +577,30 @@ mod tests {
         let fav = Cli::try_parse_from(["tack", "gui", "--source", "favorites"]).unwrap();
         match fav.command.unwrap() {
             Command::Gui(args) => assert_eq!(args.source, SourceFilter::Favorites),
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn record_subcommands_and_videos_source_parse() {
+        for argv in [
+            vec!["tack", "record"],
+            vec!["tack", "record", "region"],
+            vec!["tack", "record", "region", "--audio", "system", "--fps", "30"],
+            vec!["tack", "record", "screen", "--audio", "both", "--delay", "2"],
+            vec!["tack", "record", "gif", "--no-notify", "--no-copy"],
+            vec!["tack", "record", "toggle", "screen", "--format", "gif"],
+            vec!["tack", "record", "stop", "--no-copy"],
+            vec!["tack", "record", "status", "--waybar"],
+            vec!["tack", "record", "to-gif", "video:clip.mp4", "--fps", "12", "--width", "640"],
+            vec!["tack", "record", "hud"],
+        ] {
+            assert!(Cli::try_parse_from(argv.clone()).is_ok(), "failed parsing {argv:?}");
+        }
+
+        let vid = Cli::try_parse_from(["tack", "list", "--source", "videos"]).unwrap();
+        match vid.command.unwrap() {
+            Command::List(args) => assert_eq!(args.source, SourceFilter::Videos),
             other => panic!("unexpected command: {other:?}"),
         }
     }

@@ -10,6 +10,7 @@ pub mod freeze;
 pub mod gui;
 pub mod model;
 pub mod ocr;
+pub mod record;
 pub mod rofi;
 pub mod sound;
 pub mod sources;

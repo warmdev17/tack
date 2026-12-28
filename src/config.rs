@@ -27,6 +27,16 @@ pub struct Config {
     pub dedup_all: bool,
     pub ocr_lang: String,
     pub editor_cmd: String,
+    #[serde(deserialize_with = "deserialize_tilde_path")]
+    pub record_dir: PathBuf,
+    pub record_filename_format: String,
+    pub record_fps: u32,
+    pub record_audio: String,
+    pub record_codec: String,
+    pub record_copy_to_clipboard: bool,
+    pub video_player: String,
+    pub gif_fps: u32,
+    pub gif_max_width: u32,
 }
 
 impl Default for Config {
@@ -48,6 +58,15 @@ impl Default for Config {
             dedup_all: true,
             ocr_lang: "eng+vie".to_string(),
             editor_cmd: "swappy".to_string(),
+            record_dir: default_record_dir(),
+            record_filename_format: "Recording-%Y-%m-%d-%H-%M-%S.mp4".to_string(),
+            record_fps: 60,
+            record_audio: "none".to_string(),
+            record_codec: "auto".to_string(),
+            record_copy_to_clipboard: true,
+            video_player: "mpv".to_string(),
+            gif_fps: 15,
+            gif_max_width: 960,
         }
     }
 }
@@ -60,6 +79,14 @@ fn default_save_dir() -> PathBuf {
                 .join("Pictures")
         })
         .join("Screenshots")
+}
+
+fn default_record_dir() -> PathBuf {
+    dirs::video_dir().unwrap_or_else(|| {
+        dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("Videos")
+    })
 }
 
 fn deserialize_tilde_path<'de, D>(deserializer: D) -> std::result::Result<PathBuf, D::Error>
@@ -188,6 +215,41 @@ impl Config {
         }
         candidate
     }
+
+    /// Generate a collision-free recording destination inside `record_dir`.
+    pub fn next_record_path(&self, ext: &str) -> PathBuf {
+        let now = Local::now();
+        let formatted = now.format(&self.record_filename_format).to_string();
+        let mut filename = if ext == "mp4" {
+            formatted
+        } else if let Some(stem) = formatted.strip_suffix(".mp4") {
+            format!("{stem}.{ext}")
+        } else {
+            format!("{formatted}.{ext}")
+        };
+        let mut candidate = self.record_dir.join(&filename);
+        if !candidate.exists() {
+            return candidate;
+        }
+        let stem = Path::new(&filename)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Recording")
+            .to_string();
+        let suffix = Path::new(&filename)
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or(ext)
+            .to_string();
+        for idx in 1..1000 {
+            filename = format!("{stem}-{idx}.{suffix}");
+            candidate = self.record_dir.join(&filename);
+            if !candidate.exists() {
+                return candidate;
+            }
+        }
+        candidate
+    }
 }
 
 #[cfg(test)]
@@ -212,6 +274,33 @@ mod tests {
         assert_eq!(cfg.ocr_lang, "eng+vie");
         assert_eq!(cfg.editor_cmd, "swappy");
         assert_eq!(cfg.filename_format, "Screenshot-%Y-%m-%d-%H-%M-%S.png");
+        assert_eq!(cfg.record_filename_format, "Recording-%Y-%m-%d-%H-%M-%S.mp4");
+        assert_eq!(cfg.record_fps, 60);
+        assert_eq!(cfg.record_audio, "none");
+        assert_eq!(cfg.record_codec, "auto");
+        assert!(cfg.record_copy_to_clipboard);
+        assert_eq!(cfg.video_player, "mpv");
+        assert_eq!(cfg.gif_fps, 15);
+        assert_eq!(cfg.gif_max_width, 960);
+    }
+
+    #[test]
+    fn next_record_path_handles_mp4_gif_and_collisions() {
+        let dir = tempdir().unwrap();
+        let cfg = Config {
+            record_dir: dir.path().to_path_buf(),
+            record_filename_format: "Clip.mp4".to_string(),
+            ..Config::default()
+        };
+        let first_mp4 = cfg.next_record_path("mp4");
+        assert_eq!(first_mp4, dir.path().join("Clip.mp4"));
+        fs::write(&first_mp4, b"x").unwrap();
+        assert_eq!(cfg.next_record_path("mp4"), dir.path().join("Clip-1.mp4"));
+
+        let first_gif = cfg.next_record_path("gif");
+        assert_eq!(first_gif, dir.path().join("Clip.gif"));
+        fs::write(&first_gif, b"g").unwrap();
+        assert_eq!(cfg.next_record_path("gif"), dir.path().join("Clip-1.gif"));
     }
 
     #[test]

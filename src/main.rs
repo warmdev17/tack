@@ -9,13 +9,14 @@ use tack::actions::{self, ResolvedTarget};
 use tack::cache::CacheManager;
 use tack::capture;
 use tack::cli::{
-    CacheAction, CaptureMode, Cli, Command, DaemonAction, GuiArgs, ListFormat, RofiAction,
-    SoundAction, SourceFilter,
+    CacheAction, CaptureMode, Cli, Command, DaemonAction, GuiArgs, ListFormat, RecordAction,
+    RecordFormat, RecordMode, RecordStartArgs, RofiAction, SoundAction, SourceFilter,
 };
 use tack::config::Config;
 use tack::daemon::{self, DaemonCommand};
 use tack::gui;
 use tack::model::{HistoryItem, human_size};
+use tack::record::{self, RecordStartOutcome};
 use tack::rofi;
 use tack::sound::{self, SoundSpec};
 use tack::sources;
@@ -154,6 +155,7 @@ fn run() -> Result<ExitCode> {
             capture::run_notify_dispatch(&args, &config)?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Record(args) => handle_record_command(&config, args.action),
         Command::Capture(args) => match capture::run_capture(&config, &args)? {
             capture::CaptureOutcome::Cancelled => Ok(ExitCode::from(1)),
             capture::CaptureOutcome::Captured(res) => {
@@ -407,6 +409,95 @@ fn handle_sound_command(config: &mut Config, action: SoundAction) -> Result<Exit
             config.sound = "none".to_string();
             config.save()?;
             println!("Sound muted (none)");
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+fn handle_record_command(config: &Config, action: Option<RecordAction>) -> Result<ExitCode> {
+    let run_start = |mode: RecordMode, format: RecordFormat, start: RecordStartArgs| -> Result<ExitCode> {
+        match record::start_recording(config, mode, format, &start)? {
+            RecordStartOutcome::Started(rec) => {
+                println!("{}", rec.output_path.display());
+                Ok(ExitCode::SUCCESS)
+            }
+            RecordStartOutcome::Stopped(done) => {
+                println!("{}", done.output_path.display());
+                Ok(ExitCode::SUCCESS)
+            }
+            RecordStartOutcome::Cancelled => Ok(ExitCode::from(1)),
+        }
+    };
+
+    match action.unwrap_or_else(|| RecordAction::Region(RecordStartArgs::default())) {
+        RecordAction::Region(start) => run_start(RecordMode::Region, RecordFormat::Mp4, start),
+        RecordAction::Screen(start) => run_start(RecordMode::Screen, RecordFormat::Mp4, start),
+        RecordAction::Gif(start) => run_start(RecordMode::Region, RecordFormat::Gif, start),
+        RecordAction::Toggle(toggle) => run_start(toggle.mode, toggle.format, toggle.start),
+        RecordAction::Stop(stop) => {
+            match record::stop_recording(config, !stop.no_copy, !stop.no_notify)? {
+                Some(done) => {
+                    println!("{}", done.output_path.display());
+                    Ok(ExitCode::SUCCESS)
+                }
+                None => {
+                    eprintln!("tack: no active recording");
+                    Ok(ExitCode::from(1))
+                }
+            }
+        }
+        RecordAction::Status(status) => {
+            let active = record::load_active_recording();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            if status.waybar {
+                println!("{}", record::format_waybar_json(active.as_ref(), now));
+                return Ok(ExitCode::SUCCESS);
+            }
+            if let Some(rec) = active {
+                let elapsed = now.saturating_sub(rec.started_at_unix).max(0) as u64;
+                let mode = record::mode_badge_label(rec.mode, rec.format, rec.audio);
+                println!(
+                    "recording {mode} {} {}",
+                    record::format_elapsed(elapsed),
+                    rec.output_path.display()
+                );
+                Ok(ExitCode::SUCCESS)
+            } else {
+                println!("idle");
+                Ok(ExitCode::from(1))
+            }
+        }
+        RecordAction::ToGif(args) => {
+            let resolved = actions::resolve_item_or_path(config, &args.target)?;
+            let input_path = match resolved {
+                ResolvedTarget::Item(item) => item
+                    .file_path()
+                    .map(std::path::Path::to_path_buf)
+                    .ok_or_else(|| anyhow::anyhow!("target `{}` is not a video file", args.target))?,
+                ResolvedTarget::DirectFile(p) => p,
+            };
+            let output_path = args.output.unwrap_or_else(|| {
+                let stem = input_path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("recording");
+                let parent = input_path.parent().unwrap_or(&config.record_dir);
+                parent.join(format!("{stem}.gif"))
+            });
+            let fps = args.fps.unwrap_or(config.gif_fps);
+            let width = args.width.unwrap_or(config.gif_max_width);
+            let out = record::convert_video_to_gif(&input_path, &output_path, fps, width)?;
+            if !args.no_copy && config.record_copy_to_clipboard {
+                let _ = tack::clipboard::copy_file_uri(&out);
+            }
+            println!("{}", out.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        RecordAction::Hud => {
+            gui::rec_hud::run_standalone_rec_hud(config.clone())?;
             Ok(ExitCode::SUCCESS)
         }
     }

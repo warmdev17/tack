@@ -86,6 +86,21 @@ impl CacheManager {
             ItemSource::Clipboard {
                 cliphist_id: None, ..
             } => "clip_live.png".to_string(),
+            ItemSource::Video { path, mtime } => {
+                let nanos = mtime
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                let size = item.size_bytes.unwrap_or(0);
+                let mut hasher = blake3::Hasher::new();
+                hasher.update(b"video:");
+                hasher.update(path.to_string_lossy().as_bytes());
+                hasher.update(&nanos.to_le_bytes());
+                hasher.update(&size.to_le_bytes());
+                hasher.update(&self.thumb_size.to_le_bytes());
+                let hex = hasher.finalize().to_hex();
+                format!("video_{}.png", &hex[..24])
+            }
         };
         self.thumbs_dir().join(filename)
     }
@@ -115,15 +130,22 @@ impl CacheManager {
             return Ok(existing);
         }
 
-        let raw = load_bytes()?;
-        let img = image::load_from_memory(&raw)
-            .with_context(|| format!("failed decoding image for thumbnail {}", item.id))?;
-        let thumb = img.resize(self.thumb_size, self.thumb_size, FilterType::Triangle);
+        let png_bytes = if let ItemSource::Video { path, .. } = &item.source
+            && !item.is_gif_video()
+        {
+            crate::record::extract_video_thumb_png(path, self.thumb_size)?
+        } else {
+            let raw = load_bytes()?;
+            let img = image::load_from_memory(&raw)
+                .with_context(|| format!("failed decoding image for thumbnail {}", item.id))?;
+            let thumb = img.resize(self.thumb_size, self.thumb_size, FilterType::Triangle);
 
-        let mut png_bytes = Vec::new();
-        thumb
-            .write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
-            .context("failed encoding PNG thumbnail")?;
+            let mut buf = Vec::new();
+            thumb
+                .write_to(&mut Cursor::new(&mut buf), ImageFormat::Png)
+                .context("failed encoding PNG thumbnail")?;
+            buf
+        };
 
         let target = self.thumb_path_for(item);
         write_atomic(&target, &png_bytes)?;
@@ -146,6 +168,23 @@ impl CacheManager {
             && let Ok(bytes) = fs::read(&existing)
             && let Ok(img) = image::load_from_memory(&bytes)
         {
+            let rgba_img = img.to_rgba8();
+            let (width, height) = rgba_img.dimensions();
+            return Ok(ThumbRgba {
+                width,
+                height,
+                rgba: rgba_img.into_raw(),
+            });
+        }
+
+        if let ItemSource::Video { path, .. } = &item.source
+            && !item.is_gif_video()
+        {
+            let png_bytes = crate::record::extract_video_thumb_png(path, self.thumb_size)?;
+            let target = self.thumb_path_for(item);
+            let _ = write_atomic(&target, &png_bytes);
+            let img = image::load_from_memory(&png_bytes)
+                .with_context(|| format!("failed decoding video thumbnail {}", item.id))?;
             let rgba_img = img.to_rgba8();
             let (width, height) = rgba_img.dimensions();
             return Ok(ThumbRgba {
@@ -189,7 +228,7 @@ impl CacheManager {
     where
         F: FnOnce() -> Result<Vec<u8>>,
     {
-        if let Some(path) = item.saved_path() {
+        if let Some(path) = item.file_path() {
             return Ok(path.to_path_buf());
         }
 
@@ -297,8 +336,8 @@ impl CacheManager {
 
 pub fn load_source_bytes(item: &HistoryItem) -> Result<Vec<u8>> {
     match &item.source {
-        ItemSource::Saved { path, .. } => {
-            fs::read(path).with_context(|| format!("failed reading saved image {}", path.display()))
+        ItemSource::Saved { path, .. } | ItemSource::Video { path, .. } => {
+            fs::read(path).with_context(|| format!("failed reading file {}", path.display()))
         }
         ItemSource::Clipboard {
             cliphist_id: Some(id),
@@ -397,6 +436,7 @@ mod tests {
             dimensions: None,
             timestamp: Some(secs as i64),
             also_in_clipboard: None,
+            duration_secs: None,
         }
     }
 
@@ -413,6 +453,7 @@ mod tests {
             dimensions: Some((640, 480)),
             timestamp: None,
             also_in_clipboard: None,
+            duration_secs: None,
         }
     }
 

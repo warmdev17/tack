@@ -147,6 +147,7 @@ mod tests {
             dimensions: Some((1920, 1080)),
             timestamp: None,
             also_in_clipboard: None,
+            duration_secs: None,
         }
     }
 

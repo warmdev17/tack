@@ -1,4 +1,5 @@
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
@@ -60,6 +61,55 @@ pub fn copy_text(text: &str) -> Result<()> {
     )
 }
 
+/// Format an absolute filesystem path as a RFC 3986 `file://` URI with percent-encoding.
+pub fn path_to_file_uri(path: &Path) -> String {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let raw = abs.to_string_lossy();
+    let mut out = String::with_capacity(7 + raw.len());
+    out.push_str("file://");
+    for &b in raw.as_bytes() {
+        let keep = b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'.' | b'_' | b'~');
+        if keep {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(hex_upper(b >> 4));
+            out.push(hex_upper(b & 0x0f));
+        }
+    }
+    out
+}
+
+fn hex_upper(n: u8) -> char {
+    match n {
+        0..=9 => (b'0' + n) as char,
+        10..=15 => (b'A' + (n - 10)) as char,
+        _ => '0',
+    }
+}
+
+pub fn copy_file_uri(path: &Path) -> Result<()> {
+    copy_file_uris(&[path.to_path_buf()])
+}
+
+pub fn copy_file_uris(paths: &[PathBuf]) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut payload = String::new();
+    for p in paths {
+        payload.push_str(&path_to_file_uri(p));
+        payload.push_str("\r\n");
+    }
+    spawn_and_pipe_detached("wl-copy", &["--type", "text/uri-list"], payload.as_bytes())
+}
+
 pub fn read_wl_paste_image(mime: &str) -> Result<Vec<u8>> {
     let output = Command::new("wl-paste")
         .args(["--type", mime])
@@ -88,6 +138,18 @@ mod tests {
         assert_eq!(detect_image_mime(b"GIF89a..."), "image/gif");
         assert_eq!(detect_image_mime(b"BM1234"), "image/bmp");
         assert_eq!(detect_image_mime(b"unknown"), "image/png");
+    }
+
+    #[test]
+    fn path_to_file_uri_encodes_spaces_and_utf8() {
+        let ascii = path_to_file_uri(Path::new("/home/user/Videos/clip-1_a.mp4"));
+        assert_eq!(ascii, "file:///home/user/Videos/clip-1_a.mp4");
+
+        let spaces = path_to_file_uri(Path::new("/home/user/My Videos/2026-12-28 09-30.mp4"));
+        assert_eq!(spaces, "file:///home/user/My%20Videos/2026-12-28%2009-30.mp4");
+
+        let utf8 = path_to_file_uri(Path::new("/tmp/ảnh quay.mp4"));
+        assert_eq!(utf8, "file:///tmp/%E1%BA%A3nh%20quay.mp4");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 pub mod cliphist;
 pub mod saved;
+pub mod videos;
 
 use anyhow::Result;
 
@@ -45,7 +46,9 @@ pub fn load_items(config: &Config, source: SourceFilter) -> Result<Vec<HistoryIt
         SourceFilter::Favorites => {
             let saved = saved::scan_saved_dir(&config.save_dir)?;
             let clip = load_clipboard_items()?;
-            let merged = merge_items_for_config(saved, clip, config);
+            let mut merged = merge_items_for_config(saved, clip, config);
+            let vids = videos::scan_video_dir(&config.record_dir).unwrap_or_default();
+            merged.extend(vids);
             let favs = FavoritesStore::load();
             Ok(filter_items_with_favorites(
                 &merged,
@@ -54,5 +57,6 @@ pub fn load_items(config: &Config, source: SourceFilter) -> Result<Vec<HistoryIt
                 favs.ids(),
             ))
         }
+        SourceFilter::Videos => videos::scan_video_dir(&config.record_dir),
     }
 }

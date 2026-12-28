@@ -303,6 +303,95 @@ gridview.tack-grid > child:selected .thumb-card {
     font-weight: 700;
 }
 
+.badge-video {
+    background-color: #3a2a24;
+    color: #fab387;
+    border: none;
+    border-radius: 6px;
+    padding: 2px 7px;
+    font-size: 10px;
+    font-weight: 700;
+}
+
+button.mocha-btn-rec {
+    background-color: #f38ba8;
+    color: #11111b;
+    border: none;
+    outline: none;
+    border-radius: 8px;
+    padding: 6px 13px;
+    font-size: 12px;
+    font-weight: 700;
+    box-shadow: none;
+    background-image: none;
+    transition: none;
+    animation: none;
+}
+
+button.mocha-btn-rec:hover {
+    background-color: #f5a3ba;
+}
+
+window.tack-rec-window {
+    background-color: transparent;
+}
+
+.tack-rec-pill {
+    background-color: rgba(24, 24, 37, 0.96);
+    border: 1px solid #f38ba8;
+    border-radius: 10px;
+    padding: 6px 10px;
+}
+
+.rec-dot {
+    color: #f38ba8;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.rec-dot-dim {
+    color: #58313f;
+}
+
+.rec-timer {
+    color: #cdd6f4;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.rec-mode {
+    background-color: #313244;
+    color: #fab387;
+    border-radius: 5px;
+    padding: 2px 6px;
+    font-size: 10px;
+    font-weight: 700;
+}
+
+button.rec-stop-btn {
+    background-color: #f38ba8;
+    color: #11111b;
+    border: none;
+    outline: none;
+    border-radius: 6px;
+    padding: 3px 9px;
+    font-size: 11px;
+    font-weight: 700;
+    box-shadow: none;
+    background-image: none;
+    transition: none;
+    animation: none;
+}
+
+button.rec-stop-btn:hover {
+    background-color: #f5a3ba;
+}
+
+button.rec-stop-btn:disabled {
+    background-color: #45475a;
+    color: #a6adc8;
+}
+
 .badge-star {
     color: #f9e2af;
     font-size: 12px;

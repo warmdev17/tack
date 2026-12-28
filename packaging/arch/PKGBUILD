@@ -15,6 +15,9 @@ optdepends=(
   'swappy: quick external annotation editor'
   'libnotify: clickable desktop notifications'
   'rofi: rofi history picker integration'
+  'wf-recorder: screen and region video recording'
+  'ffmpeg: video thumbnails and GIF export'
+  'mpv: video playback from tack Videos tab'
 )
 makedepends=('cargo' 'git')
 provides=('tack')
