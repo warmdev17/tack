@@ -150,7 +150,8 @@ ocr_lang = "eng+vie"
 editor_cmd = "swappy"
 record_dir = "~/Videos"
 record_filename_format = "Recording-%Y-%m-%d-%H-%M-%S.mp4"
-record_fps = 60
+record_fps = 0             # 0 = damage-driven VFR (recommended), or fixed FPS (e.g. 60)
+record_hud = "auto"        # auto (pill only if Waybar isn't running) | always | never
 record_audio = "none"      # none | system | mic | both
 record_codec = "auto"      # auto | vaapi | libx264
 record_copy_to_clipboard = true

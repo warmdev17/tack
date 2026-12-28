@@ -369,12 +369,17 @@ pub fn write_notify_preview(png_bytes: &[u8], cache_root: &Path) -> Result<PathB
 
 fn spawn_detached_tack(args: &[String]) {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("tack"));
-    let _ = Command::new(exe)
+    if let Ok(mut child) = Command::new(exe)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
+        .spawn()
+    {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
 }
 
 pub fn trigger_pin_target(target: &str) {

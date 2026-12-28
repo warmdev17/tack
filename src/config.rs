@@ -31,6 +31,7 @@ pub struct Config {
     pub record_dir: PathBuf,
     pub record_filename_format: String,
     pub record_fps: u32,
+    pub record_hud: String,
     pub record_audio: String,
     pub record_codec: String,
     pub record_copy_to_clipboard: bool,
@@ -60,7 +61,8 @@ impl Default for Config {
             editor_cmd: "swappy".to_string(),
             record_dir: default_record_dir(),
             record_filename_format: "Recording-%Y-%m-%d-%H-%M-%S.mp4".to_string(),
-            record_fps: 60,
+            record_fps: 0,
+            record_hud: "auto".to_string(),
             record_audio: "none".to_string(),
             record_codec: "auto".to_string(),
             record_copy_to_clipboard: true,
@@ -275,7 +277,8 @@ mod tests {
         assert_eq!(cfg.editor_cmd, "swappy");
         assert_eq!(cfg.filename_format, "Screenshot-%Y-%m-%d-%H-%M-%S.png");
         assert_eq!(cfg.record_filename_format, "Recording-%Y-%m-%d-%H-%M-%S.mp4");
-        assert_eq!(cfg.record_fps, 60);
+        assert_eq!(cfg.record_fps, 0);
+        assert_eq!(cfg.record_hud, "auto");
         assert_eq!(cfg.record_audio, "none");
         assert_eq!(cfg.record_codec, "auto");
         assert!(cfg.record_copy_to_clipboard);

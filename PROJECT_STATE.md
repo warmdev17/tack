@@ -1,7 +1,7 @@
 # PROJECT_STATE — `tack`
 
-- **Updated:** 2026-12-28T09:37:49+07:00
-- **Branch / Commit:** `main` (Wayland screen & region recording with VAAPI/libx264, GIF pipeline, floating `tack-rec` HUD, Waybar module, and `[5] Videos` GUI tab)
+- **Updated:** 2026-12-28T10:54:01+07:00
+- **Branch / Commit:** `main` (fix duplicate REC timer, VFR VA-API optimization, HUD timer leak, and daemon zombie reaping)
 - **Objective:** Native-Rust Wayland screenshot & screen recording CLI, GTK4 Catppuccin Mocha + JetBrains Mono + Vim-mode visual history gallery/viewer, `rofi` thumbnail picker, built-in/custom capture sound, desktop notifications, and XDG application shortcut.
 
 ## Status
@@ -31,7 +31,12 @@
     - `src/clipboard.rs`: RFC 3986 percent-encoded `file://` URI copy (`text/uri-list`) on recording stop so recordings paste straight into Zalo/Discord.
     - `src/sources/videos.rs`, `src/model.rs`, `src/cache.rs`, `src/actions.rs`, `src/capture.rs`: `ItemSource::Video`, `SourceFilter::Videos` (`[5] Videos`), `mpv` playback (`Enter`/`Play`), GIF export (`x`/`GIF [x]`), Trash/delete, favorites compatibility, and clickable video notifications (**Play in mpv**, **Open in tack**, **Convert to GIF**).
     - `src/gui/rec_hud.rs`, `src/gui/layer_shell.rs`, `src/gui/widgets.rs`, `src/gui/theme.rs`, `src/gui/gallery.rs`, `src/gui/mod.rs`: non-focus-stealing `tack-rec` overlay HUD (excluded from capture via `niri` `block-out-from "screen-capture"`), Vim bindings `5` (`Videos`), `R` (`Record/Stop region`), `x` (`Export GIF`), `● Rec [R]`/`■ Stop [R]` top-bar button, and daemon `RecHudShow`/`RecHudHide` commands.
-    - Configured `~/.config/niri/config.kdl` (`layer-rule` for `^tack-rec$` with `block-out-from "screen-capture"`, keybinds `Super+Shift+R`, `Super+Ctrl+R`, `Super+Alt+R`, `Super+Ctrl+Shift+R`), `~/.config/niri/waybar.jsonc` & `~/.config/niri/waybar.css` (`custom/tack-rec`), `README.md`, and `packaging/arch/PKGBUILD`.
+    - Configured `~/.config/niri/config.kdl` (`layer-rule` for `^tack-rec$` with `block-out-from "screen-capture"`, keybinds `Super+Shift+R`, `Super+Ctrl+R`, `Super+Alt+R`, `Super+Ctrl+Shift+R`), `~/.config/niri/waybar.jsonc` & `~/.config/niri/waybar.css` (`custom/tack-rec` with `"signal": 8`), `README.md`, and `packaging/arch/PKGBUILD`.
+  - **Recording FPS, single-timer HUD & zombie-reaping fix:**
+    - `record_fps = 0` default (native damage-driven VFR in `wf-recorder`, omitting `-r`), `h264_vaapi` uses `-b 0 -p qp=24`, `libx264` fallback uses `preset=ultrafast`.
+    - `record_hud = "auto"` default (shows floating `tack-rec` overlay only when `waybar` is not running via zero-spawn `/proc` scan), plus immediate `pkill -RTMIN+8 -x waybar` refresh on start/stop.
+    - Fixed `src/gui/rec_hud.rs` to stop its 1 Hz timer whenever hidden/idle (was perpetual 500 ms loop).
+    - Reaped detached child processes in `src/record.rs`, `src/actions.rs`, and `src/capture.rs` so `tack daemon` accumulates zero `<defunct>` zombies.
   - Installed `/home/warmdev/.cargo/bin/tack` via `cargo install --path .`, restarted live `tack daemon`, and reloaded `waybar` under `niri`.
 - **In Progress:** None.
 - **Next:** Optional interactive desktop check of region recording (`Super+Shift+R`), region GIF (`Super+Alt+R`), audio (`Super+Ctrl+Shift+R`), and `[5] Videos` playback.
@@ -51,16 +56,13 @@
 ## Checks
 - `niri validate -c ~/.config/niri/config.kdl`: `config is valid`.
 - `python3 -c 'import json; json.load(open("/home/warmdev/.config/niri/waybar.jsonc"))'`: `waybar.jsonc valid`.
-- `cargo test`: 75 lib unit tests + 3 integration tests passed, 0 failed (1 live freeze test ignored).
+- `cargo test`: 76 lib unit tests + 3 integration tests passed, 0 failed (1 live freeze test ignored).
 - `cargo clippy --all-targets -- -D warnings`: passed with 0 warnings.
 - `cargo install --path .`: replaced `/home/warmdev/.cargo/bin/tack`.
-- Live `niri` recording verification:
-  - `wf-recorder`: enabled zero-copy DMA-BUF VA-API on `/dev/dri/renderD128` (`h264_vaapi`, `1920x1080`, `60fps`).
-  - `tack record status --waybar`: emitted valid JSON with `"class":"recording"` / `"class":"idle"`.
-  - `niri msg layers`: confirmed `Namespace: "tack-rec"`, `Keyboard interactivity: none`, `Overlay layer`.
-  - `block-out-from "screen-capture"` pixel check: `top_right_pure_black=0/1125 (0.0%)` (omitted cleanly, no black box).
-  - `ffprobe` MP4: `codec_name=h264`, `1920x1080`, `pix_fmt=yuvj420p`, `duration=2.816667`, `size=382825`.
-  - `wl-paste --type text/uri-list`: `file:///tmp/tack-live-test.mp4`.
-  - `tack record to-gif`: `codec_name=gif`, `960x540`, `duration=2.800000`, `size=611333`.
-  - `tack list --source videos --thumbs`: listed all 4 existing MP4s in `~/Videos` and generated cached PNG thumbnails via `ffmpeg`.
-  - Daemon & Waybar: `tack daemon status` -> `running (/run/user/1000/tack.sock)`, `tack daemon show/hide` clean, `waybar` running (PID `1304620`).
+- Live `niri` VFR/single-timer/zombie verification:
+  - `wf-recorder`: zero-copy DMA-BUF VA-API on `/dev/dri/renderD128` (`Setting codec option: qp=24`, `Using video filter: scale_vaapi=format=nv12`, no `,fps=60`). Note: FFmpeg still prints its benign DMA-BUF color-space notice at `pts_time: 0`.
+  - `niri msg layers`: confirmed no duplicate `tack-rec` overlay while Waybar is running (single timer on Waybar `custom/tack-rec`, `"signal": 8`).
+  - `niri` CPU% during live full-screen VFR recording: `20.5%` (down from `24.3%` with floating HUD active).
+  - `ffprobe` MP4: `codec_name=h264`, `1920x1080`, `pix_fmt=yuvj420p`, `duration=2.722100`, `size=367372`.
+  - Daemon zombies: `OK: zero zombies under tack daemon` (`daemon_pid=1422825`).
+  - Daemon & Waybar: `tack daemon status` -> `running (/run/user/1000/tack.sock)`, `waybar` running (PID `1422866`).

@@ -333,11 +333,11 @@ fn spawn_wf_recorder_attempt(
         .with_context(|| format!("failed creating log {}", recorder_log_path().display()))?;
 
     let mut cmd = Command::new("wf-recorder");
-    cmd.arg("-y")
-        .arg("-r")
-        .arg(fps.max(1).to_string())
-        .arg("-f")
-        .arg(target_mp4);
+    cmd.arg("-y");
+    if fps > 0 {
+        cmd.arg("-r").arg(fps.to_string());
+    }
+    cmd.arg("-f").arg(target_mp4);
 
     if let Some(out) = output_name {
         cmd.arg("-o").arg(out);
@@ -356,6 +356,10 @@ fn spawn_wf_recorder_attempt(
                 "h264_vaapi",
                 "-d",
                 "/dev/dri/renderD128",
+                "-b",
+                "0",
+                "-p",
+                "qp=24",
                 "-F",
                 "scale_vaapi=format=nv12",
             ]);
@@ -367,6 +371,10 @@ fn spawn_wf_recorder_attempt(
                 "h264_vaapi",
                 "-d",
                 "/dev/dri/renderD128",
+                "-b",
+                "0",
+                "-p",
+                "qp=24",
                 "-F",
                 "scale_vaapi=format=nv12",
             ]);
@@ -378,7 +386,7 @@ fn spawn_wf_recorder_attempt(
                 "-x",
                 "yuv420p",
                 "-p",
-                "preset=veryfast",
+                "preset=ultrafast",
                 "-p",
                 "crf=23",
             ]);
@@ -464,15 +472,69 @@ fn spawn_wf_recorder_with_fallback(
 
 fn spawn_detached_tack(args: &[String]) {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("tack"));
-    let _ = Command::new(exe)
+    if let Ok(mut child) = Command::new(exe)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
+        .spawn()
+    {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
 }
 
-fn trigger_hud_show() {
+pub fn is_waybar_running() -> bool {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(s) = name.to_str() else {
+            continue;
+        };
+        if !s.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if let Ok(comm) = fs::read_to_string(entry.path().join("comm"))
+            && comm.trim() == "waybar"
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Decide whether the floating `tack-rec` overlay pill should be shown.
+/// In `"auto"` mode, only show the pill when `waybar` is not running so there is
+/// always a single recording timer and `niri` avoids the extra `block-out-from` render pass.
+pub fn should_show_floating_hud(pref: &str) -> bool {
+    match pref.trim().to_ascii_lowercase().as_str() {
+        "always" | "true" | "on" => true,
+        "never" | "false" | "off" => false,
+        _ => !is_waybar_running(),
+    }
+}
+
+fn notify_waybar_rec_update() {
+    if let Ok(mut child) = Command::new("pkill")
+        .args(["-RTMIN+8", "-x", "waybar"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
+}
+
+fn trigger_hud_show(pref: &str) {
+    if !should_show_floating_hud(pref) {
+        return;
+    }
     if !daemon::try_send(&DaemonCommand::RecHudShow) {
         spawn_detached_tack(&["record".to_string(), "hud".to_string()]);
     }
@@ -596,7 +658,7 @@ pub fn start_recording(
         .unwrap_or_else(|| parse_config_audio(&config.record_audio));
     let (audio_device, audio_module_ids) = resolve_audio_device(audio)?;
 
-    let fps = args.fps.unwrap_or(config.record_fps).max(1);
+    let fps = args.fps.unwrap_or(config.record_fps);
     let child = match spawn_wf_recorder_with_fallback(
         &config.record_codec,
         target_mp4,
@@ -630,7 +692,8 @@ pub fn start_recording(
     // Detach child handle so `wf-recorder` keeps running after `tack record` exits.
     drop(child);
 
-    trigger_hud_show();
+    trigger_hud_show(&config.record_hud);
+    notify_waybar_rec_update();
     Ok(RecordStartOutcome::Started(rec))
 }
 
@@ -671,6 +734,7 @@ pub fn stop_recording(
     unload_audio_modules(&rec.audio_module_ids);
     let _ = fs::remove_file(state_file_path());
     trigger_hud_hide();
+    notify_waybar_rec_update();
 
     if rec.format == RecordFormat::Gif
         && let Some(ref tmp_mp4) = rec.temp_mp4_path
@@ -832,5 +896,15 @@ mod tests {
 2. Name: DP-1 Description: Dell Inc. - U2723QE
 ";
         assert_eq!(parse_wf_recorder_outputs(raw), vec!["eDP-1", "DP-1"]);
+    }
+
+    #[test]
+    fn should_show_floating_hud_honors_explicit_overrides() {
+        assert!(should_show_floating_hud("always"));
+        assert!(should_show_floating_hud("true"));
+        assert!(should_show_floating_hud("ON"));
+        assert!(!should_show_floating_hud("never"));
+        assert!(!should_show_floating_hud("false"));
+        assert!(!should_show_floating_hud("off"));
     }
 }

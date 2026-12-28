@@ -236,16 +236,22 @@ pub fn open_video_player(path: &Path, config: &Config) -> Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
 
-    if cmd.spawn().is_ok() {
+    if let Ok(mut child) = cmd.spawn() {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
         return Ok(());
     }
-    Command::new("xdg-open")
+    let mut fallback = Command::new("xdg-open")
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .with_context(|| format!("failed opening video with `{program}` or `xdg-open`"))?;
+    std::thread::spawn(move || {
+        let _ = fallback.wait();
+    });
     Ok(())
 }
 

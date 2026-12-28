@@ -71,7 +71,7 @@ struct AppController {
     favorites: RefCell<FavoritesStore>,
     favorite_ids: Rc<RefCell<BTreeSet<String>>>,
     marked_ids: Rc<RefCell<HashSet<String>>>,
-    rec_hud: RefCell<Option<gtk::ApplicationWindow>>,
+    rec_hud: RefCell<Option<rec_hud::RecHudHandle>>,
 }
 
 impl AppController {
